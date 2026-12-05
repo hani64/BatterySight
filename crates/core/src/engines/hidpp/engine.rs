@@ -895,7 +895,7 @@ impl HidppEngine {
     /// once: a device that keeps answering too late is not pinged forever.
     /// Whether `frame` from receiver slot `index` answers a request the slot gave up: a ping
     /// reply (root feature, function 1, our mark echoed) with the id of one of its given-up
-    /// pings, or a reply matching one of its given-up lookups exactly.
+    /// pings, or a successful reply matching one of its given-up lookups exactly.
     fn answers_given_up(&self, index: u8, frame: &[u8]) -> bool {
         let &[_, _, sub, address, ..] = frame else {
             return false;
@@ -909,7 +909,11 @@ impl HidppEngine {
                 .is_some_and(|ids| ids & 1 << (address & 0x0F) != 0);
         ping || self.abandoned_lookups.get(&index).is_some_and(|lookups| {
             lookups.iter().any(|&(request, sw_id)| {
-                request.reply(frame, ReplyAddress::Exact(index), sw_id) != Reply::NotMine
+                // An error answer says the device cannot be reached: no sign of life.
+                matches!(
+                    request.reply(frame, ReplyAddress::Exact(index), sw_id),
+                    Reply::Ok(_)
+                )
             })
         })
     }
@@ -3017,11 +3021,15 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         );
         assert_eq!(sent(&a), vec![s(&[0x10, 1, 0x00, 0x0B, 0x00, 0x05])]);
         e.on_tick(11 + 4_000);
-        // A reply to another function or with another id is not the lookup's.
+        // A reply to another function, with another id or at another feature index is not
+        // the lookup's; an error answer to it (HID++ 1.0 unknown device, HID++ 2.0 error)
+        // says the device cannot be reached.
         for frame in [
             l(&[0x11, 1, 0x00, 0x1B, 0x04, 0x02, 0x00]),
             l(&[0x11, 1, 0x00, 0x0C, 0x03]),
             l(&[0x11, 1, 0x05, 0x0B, 0x03]),
+            s(&[0x10, 1, 0x8F, 0x00, 0x0B, 0x08]),
+            l(&[0x11, 1, 0xFF, 0x00, 0x0B, 0x05]),
         ] {
             let a = input(&mut e, LONG_C, &frame, 4_100);
             assert!(a.is_empty(), "{frame:02X?}: {a:?}");
