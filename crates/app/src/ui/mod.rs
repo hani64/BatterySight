@@ -45,6 +45,7 @@ pub mod fallback;
 mod history_window;
 mod menu;
 mod notify;
+mod releases;
 pub mod render;
 #[cfg(test)]
 mod screenshots;
@@ -1048,6 +1049,10 @@ impl Ui {
                 self.open_history();
                 return;
             }
+            MenuCommand::CheckLatestUpdate => {
+                releases::open();
+                return;
+            }
             MenuCommand::Exit => {
                 post(WM_APP_EXIT);
                 return;
@@ -1092,7 +1097,10 @@ impl Ui {
                 }
             }
             // Not settings; carried out above.
-            MenuCommand::History | MenuCommand::Refresh | MenuCommand::Exit => {}
+            MenuCommand::History
+            | MenuCommand::Refresh
+            | MenuCommand::Exit
+            | MenuCommand::CheckLatestUpdate => {}
         }
         if changed {
             self.save();
