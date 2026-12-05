@@ -107,6 +107,7 @@ Hover over a device for its name, level, status ("Connected", "3 min ago", "Asle
 - **Each device:** show or hide it, move it, and set its low-battery alert (off or 5–40 %, default 15 %).
 - **Check battery while in use:** for devices that stay quiet while in use (such as the PRO X Wireless), every 5–60 min (default 10), only while in use or charging.
 - **Battery history, Show on** (which monitors), **Show as** (widget or tray icons), **Start with Windows, Refresh now, Exit.**
+- **About & Updates** shows the installed version. **Check latest update** opens BatterySight’s latest GitHub release in your default browser. BatterySight does not check for, download, or install updates itself.
 
 <details>
 <summary>Details</summary>

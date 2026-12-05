@@ -79,6 +79,7 @@ pub enum MenuCommand {
     Autostart(bool),
     Refresh,
     Exit,
+    CheckLatestUpdate,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -150,6 +151,19 @@ impl Model {
         ));
         items.push(Item::Separator);
         items.push(b.entry("Refresh now", MenuCommand::Refresh, false, true));
+        items.push(Item::Submenu {
+            label: "About & Updates".into(),
+            items: vec![
+                note(concat!("Installed version: v", env!("CARGO_PKG_VERSION"))),
+                Item::Separator,
+                b.entry(
+                    "Check latest update",
+                    MenuCommand::CheckLatestUpdate,
+                    false,
+                    true,
+                ),
+            ],
+        });
         items.push(b.entry("Exit", MenuCommand::Exit, false, true));
         Model {
             items,
@@ -186,7 +200,8 @@ pub fn change(settings: &mut Settings, command: &MenuCommand, shown: &[DeviceKey
         MenuCommand::Threshold(..)
         | MenuCommand::History
         | MenuCommand::Refresh
-        | MenuCommand::Exit => {}
+        | MenuCommand::Exit
+        | MenuCommand::CheckLatestUpdate => {}
     }
     *settings != before
 }
@@ -624,10 +639,15 @@ mod tests {
                 "Start with Windows",
                 "---",
                 "Refresh now",
-                "Exit",
+                "About & Updates ▸",
             ]
             .map(String::from),
         );
+        expected.push(format!(
+            "  Installed version: v{} (disabled)",
+            env!("CARGO_PKG_VERSION")
+        ));
+        expected.extend(["  ---", "  Check latest update", "Exit"].map(String::from));
         assert_eq!(lines(&model.items), expected);
     }
 
@@ -809,6 +829,7 @@ mod tests {
             MenuCommand::ShowAs(DisplayMode::Tray),
             MenuCommand::Autostart(true),
             MenuCommand::Refresh,
+            MenuCommand::CheckLatestUpdate,
             MenuCommand::Exit,
         ]);
         assert_eq!(decoded, expected);
@@ -904,6 +925,7 @@ mod tests {
             MenuCommand::History,
             MenuCommand::Refresh,
             MenuCommand::Exit,
+            MenuCommand::CheckLatestUpdate,
         ] {
             assert!(!change(&mut s, &command, &shown), "{command:?}");
         }
