@@ -130,7 +130,7 @@ Each device's level over 24 hours, 7 days or 30 days, with charging shaded and a
 <details>
 <summary>Details</summary>
 
-Gaps show where the device was asleep or off, or the PC was off. The time-left estimate uses the latest stretch of at least 2 hours of use without charging, sleep or a restart. A sample is recorded on any change and at most every 30 minutes otherwise; hidden devices are recorded too. For voltage-based devices (such as the PRO X Wireless), a reading taken as it wakes reads high on a rested battery and is left out of the chart when an in-use reading follows within 10 minutes.
+Gaps show where the device was asleep or off, or the PC was off. Zooming out can make a gap too narrow to see, but the chart won't draw a solid line across it. The time-left estimate uses the latest stretch of at least 2 hours of use without charging, sleep or a restart. A sample is recorded on any change and at most every 30 minutes otherwise; hidden devices are recorded too. For voltage-based devices (such as the PRO X Wireless), a reading taken as it wakes reads high on a rested battery and is left out of the chart when an in-use reading follows within 10 minutes.
 
 </details>
 
