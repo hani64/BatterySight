@@ -256,7 +256,7 @@ fn render_chart(
 }
 
 /// Renders the history in `BATTERYSIGHT_HISTORY` (a `history.tsv`; read only) through the
-/// chart, every device over 24 hours and 7 days, at the window's 96-DPI size, into
+/// chart, every device over 24 hours, 7 days and 30 days, at the window's 96-DPI size, into
 /// `target/screenshots/<BATTERYSIGHT_PREVIEW or "preview">`: a before/after check of chart
 /// changes on real data.
 #[test]
@@ -275,7 +275,7 @@ fn chart_previews() {
     }
     for (i, samples) in by_key.values_mut().enumerate() {
         samples.sort_by_key(|s| s.at_unix_ms);
-        for (range, window) in [("24h", 24), ("7d", 7 * 24)] {
+        for (range, window) in [("24h", 24), ("7d", 7 * 24), ("30d", 30 * 24)] {
             let window = Duration::from_secs(window * 3600);
             render_chart(
                 &dir,
