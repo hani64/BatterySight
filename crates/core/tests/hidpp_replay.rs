@@ -374,6 +374,17 @@ fn c547_late_ping_reply() {
 }
 
 #[test]
+fn c547_late_lookup_reply() {
+    let name = "c547-late-lookup-reply.txt";
+    let hub = replay(
+        name,
+        include_str!("fixtures/hidpp/c547-late-lookup-reply.txt"),
+        receiver(),
+    );
+    check(&hub, name, &c547_mouse());
+}
+
+#[test]
 fn c547_late_ping_reply_ignores_other_reports() {
     let name = "c547-late-ping-reply-filtered.txt";
     let hub = replay(
