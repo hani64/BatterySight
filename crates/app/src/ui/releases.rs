@@ -13,9 +13,8 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::w;
 
 pub(super) fn open() {
-    if let Err(e) = thread::Builder::new().spawn(open_in_browser) {
-        ui_line(&format!("browser worker not started: {e}"));
-    }
+    // If no worker can start, return without logging on the UI thread.
+    let _ = thread::Builder::new().spawn(open_in_browser);
 }
 
 fn open_in_browser() {
