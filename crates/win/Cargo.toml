@@ -7,7 +7,7 @@ publish.workspace = true
 
 [dependencies]
 batterysight-core = { path = "../core" }
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Devices_Power",
     "Foundation",
     "Gaming_Input",
@@ -36,4 +36,4 @@ windows = { version = "0.62", features = [
 windows-core = "0.62"
 
 [dev-dependencies]
-windows = { version = "0.62", features = ["Win32_System_Pipes"] }
+windows = { version = "0.101", features = ["Win32_System_Pipes"] }
