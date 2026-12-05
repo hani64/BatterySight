@@ -21,7 +21,7 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_DASH,
-    D2D1_DASH_STYLE_SOLID, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
+    D2D1_DASH_STYLE_DOT, D2D1_DASH_STYLE_SOLID, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_LINE_JOIN_ROUND,
     D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_RENDER_TARGET_USAGE_NONE,
     D2D1_STROKE_STYLE_PROPERTIES, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory,
@@ -54,15 +54,27 @@ pub struct Engine {
     dwrite: IDWriteFactory,
     fonts: IDWriteFontCollection,
     target: ID2D1DCRenderTarget,
-    /// Round caps and joins, solid; and the same dashed.
+    /// Round caps and joins: solid, dashed (sleep), and dotted (inferred charge).
     solid: ID2D1StrokeStyle,
     dashed: ID2D1StrokeStyle,
+    dotted: ID2D1StrokeStyle,
+}
+
+/// How a [`Stroke`] is drawn.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum StrokeKind {
+    /// Observed readings: full-opacity solid line.
+    Solid,
+    /// Sleep bridge: half-opacity dashed line.
+    Dashed,
+    /// Unobserved rising gap (likely charging): half-opacity dotted line.
+    Dotted,
 }
 
 /// A line to stroke through `points` (pixels); one point alone is a dot.
 pub struct Stroke {
     pub points: Vec<(f32, f32)>,
-    pub dashed: bool,
+    pub kind: StrokeKind,
 }
 
 /// A font: the first of `faces` the system has (else the last), `size` px per em, `weight`
@@ -181,12 +193,14 @@ impl Engine {
             };
             let solid = factory.CreateStrokeStyle(&style(D2D1_DASH_STYLE_SOLID), None)?;
             let dashed = factory.CreateStrokeStyle(&style(D2D1_DASH_STYLE_DASH), None)?;
+            let dotted = factory.CreateStrokeStyle(&style(D2D1_DASH_STYLE_DOT), None)?;
             Ok(Engine {
                 dwrite,
                 fonts,
                 target,
                 solid,
                 dashed,
+                dotted,
             })
         }
     }
@@ -329,10 +343,10 @@ impl Engine {
             let factory = t.GetFactory()?;
             t.BeginDraw();
             for stroke in strokes {
-                let (brush, style) = if stroke.dashed {
-                    (&faint, &self.dashed)
-                } else {
-                    (&solid, &self.solid)
+                let (brush, style) = match stroke.kind {
+                    StrokeKind::Solid => (&solid, &self.solid),
+                    StrokeKind::Dashed => (&faint, &self.dashed),
+                    StrokeKind::Dotted => (&faint, &self.dotted),
                 };
                 match &stroke.points[..] {
                     [] => {}
