@@ -287,6 +287,7 @@ fn columns(
     }
 
     let min_w = min_charge_px.max(1);
+    let mut bands: Vec<(i32, i32)> = Vec::new();
     for &(a, b) in &plot.charging {
         if b <= a {
             continue;
@@ -305,9 +306,14 @@ fn columns(
             from = (xf.round() as i32).clamp(left, right);
             to = (xt.round() as i32).clamp(left, right);
         }
-        if to <= from {
-            continue;
+        if to > from {
+            bands.push((from, to));
         }
+    }
+    // Sort before merging: widening a later span near the right edge can move its start
+    // left of an earlier span's start.
+    bands.sort_unstable();
+    for (from, to) in bands {
         match out.charging.last_mut() {
             Some(last) if from <= last.1 => last.1 = last.1.max(to),
             _ => out.charging.push((from, to)),
@@ -1025,6 +1031,27 @@ mod tests {
                 .charging
                 .is_empty()
         );
+        // Near the right edge, a later widened band whose start shifts left of an earlier
+        // rounded blip must preserve the full widened start when merging.
+        let span = 30 * 24 * 60 * MIN;
+        let now = T + span;
+        let right_edge = Plot {
+            charging: vec![
+                // Two-second blip straddling now - 36 min: rounds to [599, 600].
+                (now - 36 * MIN - 1_000, now - 36 * MIN + 1_000),
+                // Multi-minute charge resuming at now - 35 min: widens to [597, 600].
+                (now - 35 * MIN, now - 25 * MIN),
+            ],
+            ..Plot::default()
+        };
+        let c = columns(
+            &right_edge,
+            |t| (t - T) as f32 * 600.0 / span as f32,
+            0,
+            600,
+            3,
+        );
+        assert_eq!(c.charging, [(597, 600)]);
     }
 
     #[test]

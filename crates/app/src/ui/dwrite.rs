@@ -54,10 +54,10 @@ pub struct Engine {
     dwrite: IDWriteFactory,
     fonts: IDWriteFontCollection,
     target: ID2D1DCRenderTarget,
-    /// Round caps and joins: solid, dashed (sleep), and dotted (inferred charge).
+    /// Round caps and joins: solid, dashed (sleep), and optional dotted (inferred charge).
     solid: ID2D1StrokeStyle,
     dashed: ID2D1StrokeStyle,
-    dotted: ID2D1StrokeStyle,
+    dotted: Option<ID2D1StrokeStyle>,
 }
 
 /// How a [`Stroke`] is drawn.
@@ -193,7 +193,10 @@ impl Engine {
             };
             let solid = factory.CreateStrokeStyle(&style(D2D1_DASH_STYLE_SOLID), None)?;
             let dashed = factory.CreateStrokeStyle(&style(D2D1_DASH_STYLE_DASH), None)?;
-            let dotted = factory.CreateStrokeStyle(&style(D2D1_DASH_STYLE_DOT), None)?;
+            // Chart-only style: never disable Direct2D/DirectWrite for other callers if it fails.
+            let dotted = factory
+                .CreateStrokeStyle(&style(D2D1_DASH_STYLE_DOT), None)
+                .ok();
             Ok(Engine {
                 dwrite,
                 fonts,
@@ -346,7 +349,7 @@ impl Engine {
                 let (brush, style) = match stroke.kind {
                     StrokeKind::Solid => (&solid, &self.solid),
                     StrokeKind::Dashed => (&faint, &self.dashed),
-                    StrokeKind::Dotted => (&faint, &self.dotted),
+                    StrokeKind::Dotted => (&faint, self.dotted.as_ref().unwrap_or(&self.dashed)),
                 };
                 match &stroke.points[..] {
                     [] => {}
