@@ -2,8 +2,8 @@
 //! charging spans shaded, gaps where it slept or was off or was not observed.
 //!
 //! Drawn with plain GDI on the caller's DC in the font selected there (labels are sized
-//! from it); everything the chart selects is restored before it returns. Drawing is bounded
-//! by the chart's width: at most a column's first and last point per line ([`columns`]).
+//! from it); everything the chart selects is restored before it returns. Each line keeps
+//! at most two points per pixel column ([`columns`]).
 
 use std::time::Duration;
 
@@ -143,28 +143,17 @@ fn height(level: Level) -> u8 {
     }
 }
 
-/// The plot in pixel columns (`x` maps a time to its column), at most a column's first
-/// and last point per line, so drawing is bounded by the chart's width however many
-/// samples there are; a change within a column is a step in it. A line that starts in the
-/// column the line before it ended in continues that line: a gap narrower than a column
-/// cannot be drawn, and dropping the point would open a false one. Charging spans
-/// clamped to `left..right` that touch or overlap are merged.
+/// The plot in pixel columns (`x` maps a time to its column), keeping at most the first and
+/// last reading in each column of a line. A change within one line can draw a step, but
+/// separate lines stay separate even when they share a column. Charging spans clamped to
+/// `left..right` that touch or overlap are merged.
 fn columns(plot: &Plot, x: impl Fn(u64) -> i32, left: i32, right: i32) -> Columns {
     let mut out = Columns::default();
-    // The column of the last point kept, in any line.
-    let mut taken: Option<i32> = None;
     for line in &plot.lines {
-        let joins = line
-            .first()
-            .is_some_and(|&(t, _)| taken.is_some_and(|c| x(t) <= c));
-        let mut points = if joins {
-            out.lines.pop().unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        let mut points = Vec::new();
         for &(t, p) in line {
             let column = x(t);
-            if taken.is_some_and(|c| column <= c) {
+            if points.last().is_some_and(|&(last, _)| column <= last) {
                 // In the last column (an earlier one, after a clock set back, is skipped):
                 // the column's first point stays, its last is this one (none when equal).
                 match points[..] {
@@ -180,7 +169,6 @@ fn columns(plot: &Plot, x: impl Fn(u64) -> i32, left: i32, right: i32) -> Column
                 continue;
             }
             points.push((column, p));
-            taken = Some(column);
         }
         if !points.is_empty() {
             out.lines.push(points);
@@ -288,7 +276,6 @@ pub fn paint(dc: HDC, rect: RECT, samples: &[Sample], window: Duration) {
             area.left + offset.clamp(-1_000_000, 1_000_000) as i32
         };
         let y = |p: u8| area.bottom - i32::from(p) * height / 100;
-        // Bounded by the width, however many samples the window holds.
         let columns = columns(&plot, x, area.left, area.right);
 
         for &(left, right) in &columns.charging {
@@ -608,6 +595,29 @@ mod tests {
     }
 
     #[test]
+    fn a_session_gap_stays_open_within_one_column() {
+        let charging = |m, p| {
+            s(
+                m,
+                Some(Level::Percent(p)),
+                Presence::Online,
+                Charge::Charging,
+            )
+        };
+        let samples = [
+            on(0, 24),
+            on(19, 18),
+            Sample::session_break(DeviceKey("logi:4082:1".into()), at(25)),
+            charging(25, 50),
+            charging(31, 57),
+        ];
+        let p = plot(&samples, at(0), at(40));
+        let c = columns(&p, |t| ((t - T) / (17 * MIN)) as i32, 0, 2);
+        // Don't draw 18% → 50% across the gap, but keep 50% → 57% during charging.
+        assert_eq!(c.lines, [vec![(0, 24), (1, 18)], vec![(1, 50), (1, 57)]]);
+    }
+
+    #[test]
     fn no_data_whenever_nothing_is_drawn() {
         // Only the carry-in before the window.
         let samples = [on(0, 90)];
@@ -675,11 +685,7 @@ mod tests {
     fn columns_keep_a_column_s_first_and_last_point() {
         let plot = Plot {
             lines: vec![
-                vec![(0, 90), (1, 89), (4, 88), (10, 80)],
-                // Starts in the column the line before ended in: continues it, with a step
-                // in that column from where the line before ended.
-                vec![(11, 79), (20, 70)],
-                // Wholly in that column: joins it too, the later value ending the step.
+                vec![(0, 90), (1, 89), (4, 88), (10, 80), (11, 79), (20, 70)],
                 vec![(21, 69)],
                 vec![(40, 60)],
             ],
@@ -691,7 +697,8 @@ mod tests {
         assert_eq!(
             c.lines,
             [
-                vec![(0, 90), (0, 88), (2, 80), (2, 79), (4, 70), (4, 69)],
+                vec![(0, 90), (0, 88), (2, 80), (2, 79), (4, 70)],
+                vec![(4, 69)],
                 vec![(8, 60)]
             ]
         );
@@ -700,7 +707,7 @@ mod tests {
     }
 
     #[test]
-    fn a_level_held_then_dropping_stays_flat_until_the_drop() {
+    fn a_level_change_during_sleep_does_not_draw_a_solid_step() {
         // 67 % held for hours, then asleep, then 61 % a moment later in the same column.
         let samples = [
             on(0, 67),
@@ -714,8 +721,7 @@ mod tests {
         ];
         let p = plot(&samples, at(0), at(240));
         let c = columns(&p, |t| ((t - at(0)) / (2 * MIN)) as i32, 0, 120);
-        // Not a slope from 67 to 61 over the hours it read 67.
-        assert_eq!(c.lines, [vec![(0, 67), (115, 67), (115, 61)]]);
+        assert_eq!(c.lines, [vec![(0, 67), (115, 67)], vec![(115, 61)]]);
     }
 
     /// A device's push as it wakes, with millivolts (its level comes from the voltage).
@@ -785,7 +791,7 @@ mod tests {
     }
 
     #[test]
-    fn a_nap_within_a_column_leaves_no_gap() {
+    fn a_nap_within_a_column_keeps_its_sleep_bridge() {
         // 2 min per column. The device slept for a minute within one column (the first
         // line ends at its asleep sample), then was in use for 30 min at the same level.
         let samples = [
@@ -806,9 +812,11 @@ mod tests {
             ),
         ];
         let p = plot(&samples, at(0), at(60));
-        assert_eq!(p.lines.len(), 2);
         let c = columns(&p, |t| ((t - at(0)) / (2 * MIN)) as i32, 0, 30);
-        // One line: the session after the nap is drawn, not a dot after a gap.
-        assert_eq!(c.lines, [vec![(0, 90), (4, 89), (5, 89), (21, 89)]]);
+        assert_eq!(
+            c.lines,
+            [vec![(0, 90), (4, 89), (5, 89)], vec![(5, 89), (21, 89)]]
+        );
+        assert_eq!(c.bridges, [((5, 89), (5, 89))]);
     }
 }
