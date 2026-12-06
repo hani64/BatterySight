@@ -100,7 +100,6 @@ pub(super) struct Compx17Engine {
     settle_until: Ms,
     pending: Option<Pending>,
     registered: bool,
-    online: bool,
 }
 
 impl Compx17Engine {
@@ -180,7 +179,6 @@ impl Compx17Engine {
             settle_until: 0,
             pending: None,
             registered: false,
-            online: false,
         })
     }
 
@@ -221,9 +219,7 @@ impl Compx17Engine {
     fn handle_online(&mut self, bytes: &[u8], now: Ms) -> Vec<Action> {
         if bytes[6] == 0 {
             self.pending = None;
-            let was_online = self.online;
-            self.online = false;
-            if self.registered && was_online {
+            if self.registered {
                 return vec![Action::Asleep(self.key.clone())];
             }
             return Vec::new();
@@ -280,7 +276,6 @@ impl Compx17Engine {
             (true, _) => Charge::Charging,
             (false, _) => Charge::Discharging,
         };
-        self.online = true;
         let registering = !self.registered;
         let update = DeviceUpdate {
             key: self.key.clone(),
@@ -307,10 +302,16 @@ impl Compx17Engine {
     }
 
     fn handle_event(&mut self, bytes: &[u8]) -> Vec<Action> {
-        if bytes[6] == EVENT_POWER && self.registered {
-            return vec![Action::Awake(self.key.clone())];
+        if bytes[6] != EVENT_POWER {
+            return Vec::new();
         }
-        Vec::new()
+        if self.registered {
+            vec![Action::Awake(self.key.clone())]
+        } else if self.pending.is_none() {
+            vec![Action::Connected(self.group_key.clone())]
+        } else {
+            Vec::new()
+        }
     }
 }
 

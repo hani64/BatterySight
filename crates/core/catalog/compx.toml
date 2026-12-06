@@ -72,6 +72,7 @@ engine = "compx17"
 status = "source-verified"
 source = "HaloBattery providers/pulsar.py:1-95: 17-byte Compx report 08 on interface 1 FF02:0002"
 send = { interface = 1, usage_page = 0xFF02, usage = 0x0002, input_len = 17, output_len = 17 }
+compx17 = { wired_pids = [0x11B6] }
 
 [[device]]
 name = "LAMZU Atlantis Mini 4K"
@@ -93,6 +94,7 @@ engine = "compx17"
 status = "source-verified"
 source = "HaloBattery providers/pulsar.py:1-95 and OpenMouse-Project/mouse-protocol docs/hitscan-protocol.md: 17-byte Compx report 08 on interface 1 FF02:0002"
 send = { interface = 1, usage_page = 0xFF02, usage = 0x0002, input_len = 17, output_len = 17 }
+compx17 = { wired_pids = [0x0100] }
 
 [[device]]
 name = "Redragon M991 / K1NG"
@@ -103,6 +105,7 @@ engine = "compx17"
 status = "source-verified"
 source = "HaloBattery providers/pulsar.py:1-95: user-tested 17-byte Compx report 08 on interface 1 FF02:0002"
 send = { interface = 1, usage_page = 0xFF02, usage = 0x0002, input_len = 17, output_len = 17 }
+compx17 = { wired_pids = [0xF55E] }
 
 [[device]]
 name = "Scyrox V6 / V8"

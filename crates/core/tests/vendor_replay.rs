@@ -2777,8 +2777,12 @@ fn compx17_wired_cable_and_catalog_models_resolve() {
         (0x3554, 0xF57C, "Kysona M600", Via::Receiver),
         (0x3554, 0xF58A, "VXE Dragonfly R1 Pro", Via::Receiver),
         (0x373B, 0x1085, "ATK VXE R1 SE+", Via::Receiver),
+        (0x373B, 0x11B6, "ATK A9 Ultimate", Via::Usb),
+        (0x373B, 0x11D9, "ATK A9 Ultimate", Via::Receiver),
         (0x3554, 0xF510, "LAMZU Atlantis Mini 4K", Via::Receiver),
-        (0x3770, 0x0100, "Hitscan Hyperlight", Via::Receiver),
+        (0x3770, 0x0100, "Hitscan Hyperlight", Via::Usb),
+        (0x3770, 0x0200, "Hitscan Hyperlight", Via::Receiver),
+        (0x3554, 0xF55E, "Redragon M991 / K1NG", Via::Usb),
     ] {
         let mut hub = hub();
         hub.handle(HubInput::GroupArrived(compx17_group(vid, pid)), 0);
@@ -2799,4 +2803,139 @@ fn compx17_wired_cable_and_catalog_models_resolve() {
         assert_eq!(state.level, Some(Level::Percent(62)));
         assert_eq!(state.charge, Charge::Charging);
     }
+}
+
+#[test]
+fn compx17_offline_power_wake_and_preregistration_power_event() {
+    let mut hub = hub();
+    assert!(
+        hub.handle(HubInput::GroupArrived(compx17_group(0x3554, 0xF508)), 0)
+            .is_empty()
+    );
+    let online_req = [0x08u8, 0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x4A];
+    let batt_req = [0x08u8, 0x04, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x49];
+    assert_eq!(
+        hub.handle(HubInput::Tick, 100),
+        [HubOutput::Send {
+            collection: RX,
+            kind: ReportKind::Output,
+            bytes: online_req.to_vec(),
+            deadline: None,
+            set_id: None,
+        }]
+    );
+    assert!(
+        hub.handle(
+            HubInput::Report {
+                collection: RX,
+                origin: ReportOrigin::Input,
+                bytes: compx17_frame(0x03, &[0]),
+            },
+            110,
+        )
+        .is_empty()
+    );
+    assert!(hub.snapshot().is_empty());
+
+    assert_eq!(
+        hub.handle(
+            HubInput::Report {
+                collection: RX,
+                origin: ReportOrigin::Input,
+                bytes: compx17_frame(0x0A, &[0x40]),
+            },
+            5_000,
+        ),
+        [HubOutput::Send {
+            collection: RX,
+            kind: ReportKind::Output,
+            bytes: online_req.to_vec(),
+            deadline: None,
+            set_id: None,
+        }]
+    );
+    assert_eq!(
+        hub.handle(
+            HubInput::Report {
+                collection: RX,
+                origin: ReportOrigin::Input,
+                bytes: compx17_frame(0x03, &[1, 0, 0, 0, 0]),
+            },
+            5_010,
+        ),
+        [HubOutput::Send {
+            collection: RX,
+            kind: ReportKind::Output,
+            bytes: batt_req.to_vec(),
+            deadline: None,
+            set_id: None,
+        }]
+    );
+    assert_eq!(
+        hub.handle(
+            HubInput::Report {
+                collection: RX,
+                origin: ReportOrigin::Input,
+                bytes: compx17_frame(0x04, &[77, 0, 0x0F, 0x60]),
+            },
+            5_020,
+        ),
+        [HubOutput::StateChanged]
+    );
+    assert_eq!(hub.snapshot()[0].level, Some(Level::Percent(77)));
+    assert_eq!(hub.snapshot()[0].presence, Presence::Online);
+
+    assert_eq!(
+        hub.handle(HubInput::RefreshNow, 6_000),
+        [HubOutput::Send {
+            collection: RX,
+            kind: ReportKind::Output,
+            bytes: online_req.to_vec(),
+            deadline: None,
+            set_id: None,
+        }]
+    );
+    assert_eq!(
+        hub.handle(
+            HubInput::Report {
+                collection: RX,
+                origin: ReportOrigin::Input,
+                bytes: compx17_frame(0x03, &[0]),
+            },
+            6_010,
+        ),
+        [HubOutput::StateChanged]
+    );
+    assert_eq!(hub.snapshot()[0].presence, Presence::Asleep);
+
+    let out = hub.handle(
+        HubInput::Report {
+            collection: RX,
+            origin: ReportOrigin::Input,
+            bytes: compx17_frame(0x0A, &[0x40]),
+        },
+        100_000,
+    );
+    assert!(out.contains(&HubOutput::StateChanged));
+    assert!(out.contains(&HubOutput::Send {
+        collection: RX,
+        kind: ReportKind::Output,
+        bytes: online_req.to_vec(),
+        deadline: None,
+        set_id: None,
+    }));
+    assert_eq!(hub.snapshot()[0].presence, Presence::Online);
+
+    assert_eq!(
+        hub.handle(
+            HubInput::Report {
+                collection: RX,
+                origin: ReportOrigin::Input,
+                bytes: compx17_frame(0x03, &[0]),
+            },
+            100_010,
+        ),
+        [HubOutput::StateChanged]
+    );
+    assert_eq!(hub.snapshot()[0].presence, Presence::Asleep);
 }
