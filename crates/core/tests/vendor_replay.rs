@@ -4736,6 +4736,73 @@ fn corsair_bragi_headset_hw_get_push_and_offline_replay() {
         [HubOutput::StateChanged]
     );
     assert_eq!(bragi_hub.snapshot()[0].presence, Presence::Offline);
+    assert!(bragi_hub.handle(HubInput::RefreshNow, 1_450_000).is_empty());
+    assert!(bragi_hub.handle(HubInput::Resume, 1_460_000).is_empty());
+    let (rediscover_key, rediscover_at) = bragi_hub
+        .keys_of(GroupId(14))
+        .into_iter()
+        .find_map(|k| bragi_hub.audio_ready_at(&k).map(|at| (k, at)))
+        .expect("registered offline wireless bragi headset stays audio-rediscoverable");
+    assert!(rediscover_at > 1_400_050);
+    assert!(
+        bragi_hub
+            .handle(
+                HubInput::Activity(rediscover_key.clone()),
+                rediscover_at - 1
+            )
+            .is_empty()
+    );
+    assert_eq!(
+        bragi_hub.handle(HubInput::Activity(rediscover_key), rediscover_at),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: req_charge.clone(),
+            deadline: None,
+            set_id: None,
+        }]
+    );
+    let mut rediscover_chg = vec![0u8; 64];
+    rediscover_chg[..5].copy_from_slice(&[0x01, 0x01, 0x02, 0x00, 0x02]);
+    assert_eq!(
+        bragi_hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: rediscover_chg,
+            },
+            rediscover_at + 10,
+        ),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: req_batt.clone(),
+            deadline: None,
+            set_id: None,
+        }]
+    );
+    let mut rediscover_batt = vec![0u8; 64];
+    rediscover_batt[..6].copy_from_slice(&[0x01, 0x01, 0x02, 0x00, 0x52, 0x03]);
+    assert_eq!(
+        bragi_hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: rediscover_batt,
+            },
+            rediscover_at + 20,
+        ),
+        [HubOutput::StateChanged]
+    );
+    let recovered = bragi_hub.snapshot();
+    assert_eq!(recovered[0].presence, Presence::Online);
+    assert_eq!(recovered[0].level, Some(Level::Percent(85)));
+    assert_eq!(recovered[0].charge, Charge::Discharging);
+    assert_eq!(recovered[0].source, Source::Query);
+    assert_eq!(
+        bragi_hub.keys_of(GroupId(14)),
+        vec![recovered[0].key.clone()]
+    );
 
     let offline_start = HidGroup {
         id: GroupId(15),

@@ -398,17 +398,19 @@ impl Hub {
     }
 
     pub fn keys_of(&self, group: GroupId) -> Vec<DeviceKey> {
-        let keys: Vec<DeviceKey> = self
+        let mut keys: Vec<DeviceKey> = self
             .owners
             .iter()
             .filter(|(_, groups)| groups.last().is_some_and(|owner| owner.group == group))
             .map(|(key, _)| key.clone())
             .collect();
-        if keys.is_empty()
-            && let Some(slot) = self.engines.get(&group)
+        if let Some(slot) = self.engines.get(&group)
             && slot.engine.audio_discovery_gap_ms().is_some()
+            && !keys
+                .iter()
+                .any(|key| self.scheduler.activity_ready_at(key).is_some())
         {
-            return vec![slot.key.clone()];
+            keys.push(slot.key.clone());
         }
         keys
     }
@@ -924,6 +926,11 @@ impl Hub {
                         if presence == Presence::Offline {
                             pass.changed |= state.charge != Charge::Unknown;
                             state.charge = Charge::Unknown;
+                            if let Some(slot) = self.engines.get(&gid)
+                                && slot.engine.audio_discovery_gap_ms().is_some()
+                            {
+                                self.scheduler.note_read(&slot.key, now);
+                            }
                         }
                     }
                 }

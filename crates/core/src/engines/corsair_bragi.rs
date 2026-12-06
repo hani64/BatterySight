@@ -441,7 +441,7 @@ impl Engine for CorsairBragiEngine {
     }
 
     fn on_grant(&mut self, grant: &Grant, now: Ms) -> Vec<Action> {
-        let for_us = (!self.registered && grant.subject == self.group_key)
+        let for_us = ((!self.registered || !self.online) && grant.subject == self.group_key)
             || (self.registered && grant.subject == self.key);
         if !for_us || now > grant.expires_ms || grant.max_requests == 0 {
             return Vec::new();
