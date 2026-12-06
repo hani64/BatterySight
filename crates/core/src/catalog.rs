@@ -16,6 +16,15 @@ pub enum EngineKind {
     #[serde(rename = "corsair-void")]
     CorsairVoid,
     Compx17,
+    #[serde(rename = "sony-headset")]
+    SonyHeadset,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SonyHeadsetReport {
+    Pulse3d,
+    Inzone,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -136,6 +145,7 @@ pub struct DeviceEntry {
     pub steelseries: Option<SteelseriesReport>,
     pub hyperx: Option<HyperxReport>,
     pub compx17: Option<Compx17Config>,
+    pub sony: Option<SonyHeadsetReport>,
     pub quirks: Quirks,
 }
 
@@ -206,6 +216,7 @@ struct RawDevice {
     steelseries: Option<SteelseriesReport>,
     hyperx: Option<HyperxReport>,
     compx17: Option<Compx17Config>,
+    sony: Option<SonyHeadsetReport>,
     #[serde(default)]
     quirks: Quirks,
 }
@@ -227,6 +238,7 @@ const BUILTIN_FILES: &[&str] = &[
     include_str!("../catalog/pulsar.toml"),
     include_str!("../catalog/corsair.toml"),
     include_str!("../catalog/compx.toml"),
+    include_str!("../catalog/sony.toml"),
 ];
 
 impl Catalog {
@@ -280,6 +292,7 @@ impl Catalog {
                     steelseries: d.steelseries,
                     hyperx: d.hyperx,
                     compx17: d.compx17,
+                    sony: d.sony,
                     quirks: d.quirks,
                 })
             })
