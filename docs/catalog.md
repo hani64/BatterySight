@@ -22,7 +22,7 @@ Each `[[device]]` row declares:
   - `steelseries`: `SteelseriesReport` layout, battery scale, and report ID.
   - `hyperx`: `HyperxReport` exact control report format.
 
-`[[family]]` entries grant engine coverage for all devices of a vendor (`vid`) without a specific `[[device]]` entry (currently Logitech HID++ only).
+`[[family]]` entries grant engine coverage for all devices of a vendor (`vid`) without a specific `[[device]]` entry (currently Logitech HID++ only). Unit tests (`builtin_catalog_parses_and_resolves_owner_devices`, `builtin_catalog_invariants_hold`) validate that every `quirks.voltage_curve` resolves via `curves::curve_by_name`, every engine entry supplies its required config and `send`/`receive` selectors (without unrelated engine configs or Generic Desktop mouse/keyboard selectors), and every `community-tested` entry links to a report URL.
 
 ## Per-Vendor Catalog Notes
 
