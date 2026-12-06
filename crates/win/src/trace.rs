@@ -59,20 +59,23 @@ fn rotate_for_append(dir: &Path, cap: u64, incoming: u64) {
         return;
     }
     let old = dir.join("sends.old.log");
-    if size > 2 * cap {
+    if fs::rename(&current, &old).is_ok() && size > 2 * cap {
         let tail = dir.join("sends.old.log.tmp");
-        let trimmed = stage_legacy_tail(&current, &tail, size, cap).is_ok();
-        if fs::rename(&current, &old).is_ok() && trimmed {
-            let _ = fs::rename(&tail, &old);
+        match stage_legacy_tail(&old, &tail, size, cap) {
+            Ok(true) => {
+                let _ = fs::rename(&tail, &old);
+            }
+            Ok(false) => {
+                let _ = fs::remove_file(&old);
+            }
+            Err(_) => {}
         }
         let _ = fs::remove_file(&tail);
-    } else {
-        let _ = fs::rename(&current, &old);
     }
 }
 
-fn stage_legacy_tail(current: &Path, tail: &Path, size: u64, cap: u64) -> io::Result<()> {
-    let mut source = File::open(current)?;
+fn stage_legacy_tail(source_path: &Path, tail: &Path, size: u64, cap: u64) -> io::Result<bool> {
+    let mut source = File::open(source_path)?;
     source.seek(SeekFrom::Start(size - cap))?;
     let mut window = vec![0; cap as usize];
     source.read_exact(&mut window)?;
@@ -84,7 +87,11 @@ fn stage_legacy_tail(current: &Path, tail: &Path, size: u64, cap: u64) -> io::Re
         .iter()
         .rposition(|&b| b == b'\n')
         .map_or(start, |i| start + i + 1);
-    fs::write(tail, &window[start..end])
+    if start >= end {
+        return Ok(false);
+    }
+    fs::write(tail, &window[start..end])?;
+    Ok(true)
 }
 
 fn open_log(dir: &Path) -> Option<File> {
@@ -644,6 +651,38 @@ mod tests {
         rotate_if_needed(&dir.0, 24);
         assert!(!current.exists());
         assert_eq!(fs::read(&old).unwrap(), b"first\nlast\n");
+    }
+
+    #[test]
+    fn legacy_rotation_with_no_complete_tail_lines_skips_empty_archive() {
+        let dir = TempDir::new("legacy-empty-tail");
+        let current = dir.0.join("sends.log");
+        let old = dir.0.join("sends.old.log");
+        let tail = dir.0.join("sends.old.log.tmp");
+        fs::write(&current, [b'x'; 80]).unwrap();
+        rotate_if_needed(&dir.0, 24);
+        assert!(!current.exists());
+        assert!(!old.exists());
+        assert!(!tail.exists());
+    }
+
+    #[test]
+    fn locked_legacy_log_does_not_stage_temp_tail() {
+        let dir = TempDir::new("legacy-locked");
+        let current = dir.0.join("sends.log");
+        let old = dir.0.join("sends.old.log");
+        let tail = dir.0.join("sends.old.log.tmp");
+        fs::write(&current, b"old\n".repeat(30)).unwrap();
+        let reader = OpenOptions::new()
+            .read(true)
+            .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0)
+            .open(&current)
+            .unwrap();
+        rotate_if_needed(&dir.0, 24);
+        assert!(current.exists());
+        assert!(!old.exists());
+        assert!(!tail.exists());
+        drop(reader);
     }
 
     #[test]

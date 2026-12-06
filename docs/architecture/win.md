@@ -77,14 +77,14 @@
 
 ## Troubleshooting Log
 
-`crates/win/src/trace.rs` implements the rotating `%LOCALAPPDATA%\BatterySight\sends.log` (enabled at startup by the app entry point):
+`crates/win/src/trace.rs` implements the rotating `%LOCALAPPDATA%\BatterySight\sends.log` (enabled for GUI mode and `--list`, skipped for `--dump` and `--capture`):
 
 - Formats lines for `in`/`out`, `feature-get`/`feature-set`/`feature-reply`, typed `refused write` (no payload/path/identity), `audio`, `held`/`released`/`open failed`, `discovery`, `ui`, and `store` events.
-- Rotates to `sends.old.log` at ~1 MiB without locking the file against concurrent readers/writers; if rotation fails, pauses writes at a 2 MiB ceiling and periodically rechecks recovery. Never fails the app on I/O errors.
+- Rotates to `sends.old.log` at ~1 MiB without locking the file against concurrent readers/writers; oversized legacy logs rename before tail trimming (avoiding repeated temp staging while locked) and drop empty tail windows instead of creating an empty archive. If rotation fails, pauses writes at a 2 MiB ceiling and periodically rechecks recovery. Never fails the app on I/O errors.
 
 ## Diagnostics
 
 `crates/win/src/diagnostics.rs` implements local read-only `--dump` and `--capture` contributor tools:
 
 - `--dump` prints a versioned header (`batterysight-dump 1`) plus sorted `hid` and `bluetooth` lines from cached metadata only (never printing device paths, serial numbers, container IDs, or reports), escaping control and bidirectional characters in quoted names.
-- `--capture <VVVV:PPPP> <1..=60>` opens matching vendor-defined input collections shared and read-only, labels them ephemerally (`c1`, `c2`, ...), prints timestamped uppercase hex input reports (`batterysight-capture 1`), and never writes or opens system mouse/keyboard/gamepad collections.
+- `--capture <VVVV:PPPP> <1..=60>` opens matching vendor-defined input collections shared and read-only, labels them ephemerally (`c1`, `c2`, ...), prints timestamped uppercase hex input reports (`batterysight-capture 1`), flushes output after each report batch so redirected captures survive early termination, and never writes or opens system mouse/keyboard/gamepad collections.
