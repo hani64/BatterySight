@@ -3,6 +3,7 @@ mod corsair_void;
 mod evision1a;
 pub mod hidpp;
 mod hyperx;
+mod hyperx_legacy;
 pub mod rapoo;
 mod sonix;
 mod sony;
@@ -19,6 +20,7 @@ use corsair_void::CorsairVoidEngine;
 use evision1a::Evision1aEngine;
 use hidpp::HidppEngine;
 use hyperx::HyperxEngine;
+use hyperx_legacy::HyperxLegacyEngine;
 use rapoo::RapooEngine;
 use sonix::SonixEngine;
 use sony::SonyHeadsetEngine;
@@ -78,6 +80,10 @@ enum Roles {
         events: Option<CollectionId>,
         report_id: u8,
     },
+    HyperxLegacy {
+        command: CollectionId,
+        report_id: u8,
+    },
 }
 
 impl Selection {
@@ -94,7 +100,8 @@ impl Selection {
             Roles::Hyperx { command, .. }
             | Roles::CorsairVoid { command, .. }
             | Roles::Compx17 { command, .. }
-            | Roles::Evision1a { command, .. } => id == *command,
+            | Roles::Evision1a { command, .. }
+            | Roles::HyperxLegacy { command, .. } => id == *command,
             Roles::SonyHeadset { collection, .. } => id == *collection,
             Roles::Sonix { events, .. } => Some(id) == *events,
         }
@@ -120,6 +127,7 @@ impl Selection {
             Roles::SonyHeadset { .. } => EngineKind::SonyHeadset,
             Roles::Evision1a { .. } => EngineKind::Evision1a,
             Roles::SteelseriesMouse { .. } => EngineKind::SteelseriesMouse,
+            Roles::HyperxLegacy { .. } => EngineKind::HyperxLegacy,
         }
     }
 
@@ -135,7 +143,8 @@ impl Selection {
             | Roles::CorsairVoid { report_id, .. }
             | Roles::Compx17 { report_id, .. }
             | Roles::Evision1a { report_id, .. }
-            | Roles::SteelseriesMouse { report_id, .. } => Some(report_id),
+            | Roles::SteelseriesMouse { report_id, .. }
+            | Roles::HyperxLegacy { report_id, .. } => Some(report_id),
             Roles::Sonix { .. } => Some(sonix::FEATURE_ID),
             Roles::SonyHeadset { report_id, .. } => report_id,
             Roles::Rapoo { .. } => None,
@@ -158,6 +167,9 @@ impl Selection {
             Roles::SteelseriesMouse { command, .. } if id == command => {
                 Some(steelseries_mouse::COMMAND_ROLE)
             }
+            Roles::HyperxLegacy { command, .. } if id == command => {
+                Some(hyperx_legacy::COMMAND_ROLE)
+            }
             _ => None,
         }
     }
@@ -177,7 +189,8 @@ impl Selection {
                 | Roles::CorsairVoid { command, .. }
                 | Roles::Compx17 { command, .. }
                 | Roles::Evision1a { command, .. }
-                | Roles::SteelseriesMouse { command, .. } => {
+                | Roles::SteelseriesMouse { command, .. }
+                | Roles::HyperxLegacy { command, .. } => {
                     group.collections.iter().any(|c| c.id == *command)
                 }
                 Roles::SonyHeadset { collection, .. } => {
@@ -287,6 +300,16 @@ impl Selection {
                 let events = group.collections.iter().find(|c| Some(c.id) == events);
                 Some(Box::new(SteelseriesMouseEngine::from_selection(
                     group.id, command, events, entry,
+                )?))
+            }
+            Roles::HyperxLegacy { command, .. } => {
+                if group.id != self.group {
+                    return None;
+                }
+                let entry = catalog.devices().get(self.direct?)?;
+                let command = group.collections.iter().find(|c| c.id == command)?;
+                Some(Box::new(HyperxLegacyEngine::from_selection(
+                    group.id, command, entry,
                 )?))
             }
         }
@@ -517,6 +540,19 @@ fn match_roles(
             Match::Denied => Match::Denied,
         };
     }
+    if let Some((index, entry)) = direct
+        && entry.engine == EngineKind::HyperxLegacy
+    {
+        return match HyperxLegacyEngine::match_collection(group, entry, product) {
+            Match::Unique((command, report_id)) => Match::Unique(Selection {
+                group: group.id,
+                direct: Some(index),
+                roles: Roles::HyperxLegacy { command, report_id },
+            }),
+            Match::Absent => Match::Absent,
+            Match::Denied => Match::Denied,
+        };
+    }
 
     let receive = direct.and_then(|(_, entry)| entry.receive.as_ref());
     let send = direct.and_then(|(_, entry)| entry.send.as_ref());
@@ -600,6 +636,7 @@ pub fn shared_key(key: &DeviceKey) -> bool {
         || SonyHeadsetEngine::is_fallback_key(key)
         || Evision1aEngine::is_fallback_key(key)
         || SteelseriesMouseEngine::is_fallback_key(key)
+        || HyperxLegacyEngine::is_fallback_key(key)
 }
 
 #[cfg(test)]
@@ -1142,6 +1179,95 @@ source = "Linux hid-logitech-hidpp"
             let mut wrong_mode = req;
             wrong_mode[1] = other;
             assert!(!allowed(role, ReportKind::Output, &wrong_mode));
+        }
+    }
+
+    #[test]
+    fn hyperx_legacy_allowlist_is_exact_read_frames_only() {
+        use crate::engine::write_allowed;
+        use crate::hid::ReportKind;
+        use crate::scheduler::GrantId;
+
+        let catalog = Catalog::builtin();
+
+        let mut hp = group(0x03F0, 0xFF90, 0x0303, 52);
+        hp.collections[0].pid = 0x0696;
+        hp.collections[0].interface = Some(0);
+        hp.collections[0].input_len = 20;
+        hp.collections[0].output_len = 52;
+        let hp_id = hp.collections[0].id;
+        let hp_sel = select(&hp, &catalog).expect("hp 06ffbb collection");
+        let hp_engine = hp_sel.engine(&hp, &catalog).unwrap();
+        let hp_role = hp_sel.send_role(hp_id).unwrap();
+        assert_eq!(hp_engine.allowed_writes().len(), 2);
+        for cmd in [0x02u8, 0x03] {
+            let mut req = [0u8; 52];
+            req[0] = 0x06;
+            req[1] = 0xFF;
+            req[2] = 0xBB;
+            req[3] = cmd;
+            assert!(
+                write_allowed(&*hp_engine, hp_role, ReportKind::Output, &req, GrantId(1)).is_some()
+            );
+            assert!(
+                write_allowed(
+                    &*hp_engine,
+                    hp_role,
+                    ReportKind::SetFeature,
+                    &req,
+                    GrantId(1)
+                )
+                .is_none()
+            );
+        }
+        for forbidden in [0x01u8, 0x22] {
+            let mut bad = [0u8; 52];
+            bad[0] = 0x06;
+            bad[1] = 0xFF;
+            bad[2] = 0xBB;
+            bad[3] = forbidden;
+            assert!(
+                write_allowed(&*hp_engine, hp_role, ReportKind::Output, &bad, GrantId(1)).is_none()
+            );
+        }
+
+        let mut dart = group(0x0951, 0xFF00, 0x0001, 65);
+        dart.collections[0].pid = 0x16E1;
+        dart.collections[0].interface = Some(2);
+        dart.collections[0].input_len = 65;
+        dart.collections[0].output_len = 65;
+        let dart_id = dart.collections[0].id;
+        let dart_sel = select(&dart, &catalog).expect("ngenuity2 receiver");
+        let dart_engine = dart_sel.engine(&dart, &catalog).unwrap();
+        let dart_role = dart_sel.send_role(dart_id).unwrap();
+        assert_eq!(dart_engine.allowed_writes().len(), 2);
+        for cmd in [0x46u8, 0x51] {
+            let mut req = [0u8; 65];
+            req[1] = cmd;
+            assert!(
+                write_allowed(
+                    &*dart_engine,
+                    dart_role,
+                    ReportKind::Output,
+                    &req,
+                    GrantId(1)
+                )
+                .is_some()
+            );
+        }
+        for forbidden in [0xD0u8, 0xD1, 0xD2, 0xDE] {
+            let mut bad = [0u8; 65];
+            bad[1] = forbidden;
+            assert!(
+                write_allowed(
+                    &*dart_engine,
+                    dart_role,
+                    ReportKind::Output,
+                    &bad,
+                    GrantId(1)
+                )
+                .is_none()
+            );
         }
     }
 }

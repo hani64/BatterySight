@@ -1,0 +1,65 @@
+[[device]]
+name = "HyperX Cloud II Wireless (HP)"
+vid = 0x03F0
+pids = [0x0696, 0x018B]
+kind = "headset"
+engine = "hyperx-legacy"
+hyperx_legacy = "hp-06ffbb"
+status = "source-verified"
+source = "HeadsetControl lib/devices/hyperx_cloud_2_wireless.hpp:66-123; HyperHeadset src/devices/cloud_ii_wireless_dts.rs:10-16,205-207; HyperX-Cloud-2-Battery-Monitor MainForm.cpp:157-163"
+send = { usage_page = 0xFF90, usage = 0x0303, interface = 0 }
+
+[[device]]
+name = "HyperX Cloud Stinger 2 Wireless"
+vid = 0x03F0
+pids = [0x0D93]
+kind = "headset"
+engine = "hyperx-legacy"
+hyperx_legacy = "hp-06ffbb"
+status = "source-verified"
+source = "HyperX-Cloud-2-Battery-Monitor MainForm.cpp:157-163; HyperBatteryMonitor CloudStinger2WirelessDevice.cs:5-31; HyperHeadset src/devices/cloud_ii_wireless_dts.rs:10-16"
+send = { usage_page = 0xFF90, usage = 0x0303, interface = 3 }
+
+[[device]]
+name = "HyperX Pulsefire Dart"
+vid = 0x0951
+pids = [0x16E1]
+kind = "mouse"
+engine = "hyperx-legacy"
+hyperx_legacy = "ngenuity2-receiver"
+status = "source-verified"
+source = "hyperx_pulsefire_dart_reverse_engineering protocol/index.md:172-197,236-247,286-290; OpenMouse mouse-protocol src/hyperx/index.ts:214-245"
+send = { usage_page = 0xFF00, usage = 0x0001, interface = 2 }
+
+[[device]]
+name = "HyperX Pulsefire Dart"
+vid = 0x0951
+pids = [0x16E2]
+kind = "mouse"
+engine = "hyperx-legacy"
+hyperx_legacy = "ngenuity2-cable"
+status = "source-verified"
+source = "hyperx_pulsefire_dart_reverse_engineering protocol/index.md:3-5,172-175,236-247; OpenMouse mouse-protocol src/hyperx/index.ts:214-245"
+send = { usage_page = 0xFF13, usage = 0x0001, interface = 1 }
+
+[[device]]
+name = "HyperX Pulsefire Haste Wireless"
+vid = 0x03F0
+pids = [0x028E]
+kind = "mouse"
+engine = "hyperx-legacy"
+hyperx_legacy = "ngenuity2-receiver"
+status = "source-verified"
+source = "open-pulsefire-haste protocol/README.md:793-801,829-838,932-942; OpenMouse mouse-protocol src/hyperx/index.ts:214-245"
+send = { usage_page = 0xFF00, usage = 0x0001, interface = 2 }
+
+[[device]]
+name = "HyperX Pulsefire Haste Wireless"
+vid = 0x03F0
+pids = [0x048E]
+kind = "mouse"
+engine = "hyperx-legacy"
+hyperx_legacy = "ngenuity2-cable"
+status = "source-verified"
+source = "open-pulsefire-haste protocol/README.md:829-838; OpenMouse mouse-protocol src/hyperx/index.ts:214-245"
+send = { usage_page = 0xFF00, usage = 0x0001, interface = 2 }
