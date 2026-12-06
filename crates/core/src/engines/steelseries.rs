@@ -142,6 +142,14 @@ fn station_status_charge(value: u8) -> Option<Charge> {
     })
 }
 
+fn station_level(report: SteelseriesReport, raw: u8) -> Option<Option<Level>> {
+    if raw == 0xFF {
+        Some(None)
+    } else {
+        Some(Some(report.level(raw)?))
+    }
+}
+
 fn unique_collection<'a>(
     group: &'a HidGroup,
     selector: &CollectionSelector,
@@ -174,6 +182,8 @@ struct Arrival {
 pub(super) struct SteelseriesEngine {
     group_key: DeviceKey,
     key: DeviceKey,
+    spare_key: DeviceKey,
+    spare_name: String,
     report: SteelseriesReport,
     command: CollectionId,
     events: Option<CollectionId>,
@@ -184,6 +194,7 @@ pub(super) struct SteelseriesEngine {
     bud_levels: [Option<u8>; 2],
     pending_dongle_charge: Option<Charge>,
     registered: bool,
+    spare_registered: bool,
 }
 
 impl SteelseriesEngine {
@@ -260,6 +271,8 @@ impl SteelseriesEngine {
         Some(Self {
             group_key: DeviceKey(format!("steelseries-group:{}", group.0)),
             key: DeviceKey(format!("steelseries:{:04x}", command.pid)),
+            spare_key: DeviceKey(format!("steelseries:{:04x}:spare", command.pid)),
+            spare_name: format!("{} (Spare)", entry.name),
             report,
             command: command.id,
             events: events.map(|c| c.id),
@@ -270,6 +283,7 @@ impl SteelseriesEngine {
             bud_levels: [None; 2],
             pending_dongle_charge: None,
             registered: false,
+            spare_registered: false,
         })
     }
 
@@ -329,6 +343,41 @@ impl SteelseriesEngine {
             update.via = Some(Via::Receiver);
             vec![Action::Register {
                 key: self.key.clone(),
+                caps: CAPS,
+                initial: update,
+                wpid: None,
+            }]
+        }
+    }
+
+    fn spare_update(&mut self, level: Option<Level>, source: Source) -> Vec<Action> {
+        let Some(level) = level else {
+            if self.spare_registered {
+                self.spare_registered = false;
+                return vec![Action::Unregister(self.spare_key.clone())];
+            }
+            return Vec::new();
+        };
+        let mut update = DeviceUpdate {
+            key: self.spare_key.clone(),
+            name: None,
+            kind: None,
+            via: None,
+            level: Some(level),
+            millivolts: None,
+            charge: Some(Charge::Unknown),
+            presence: Some(Presence::Online),
+            source,
+        };
+        if self.spare_registered {
+            vec![Action::Update(update)]
+        } else {
+            self.spare_registered = true;
+            update.name = Some(self.spare_name.clone());
+            update.kind = Some(DeviceKind::Other);
+            update.via = Some(Via::Usb);
+            vec![Action::Register {
+                key: self.spare_key.clone(),
                 caps: CAPS,
                 initial: update,
                 wpid: None,
@@ -396,20 +445,30 @@ impl SteelseriesEngine {
         if bytes.len() < usize::from(self.report.status_len()) {
             return None;
         }
-        let (link, level, charge) = match self.report {
+        let (link, level, charge, spare) = match self.report {
             SteelseriesReport::GameBuds => {
                 let link = Link::buds(bytes[4], bytes[5])?;
                 let (left, right) = (bytes[6], bytes[7]);
                 if left > 100 || right > 100 {
                     return None;
                 }
-                (link, self.sample_buds(link, left, right), Charge::Unknown)
+                (
+                    link,
+                    self.sample_buds(link, left, right),
+                    Charge::Unknown,
+                    None,
+                )
             }
-            report if report.station() => (
-                radio_link(bytes[14])?,
-                Some(report.level(bytes[6])?),
-                station_status_charge(bytes[15])?,
-            ),
+            report if report.station() => {
+                let link = radio_link(bytes[14])?;
+                let level = if link.up() {
+                    Some(report.level(bytes[6])?)
+                } else {
+                    station_level(report, bytes[6])?
+                };
+                let spare = station_level(report, bytes[7])?;
+                (link, level, station_status_charge(bytes[15])?, Some(spare))
+            }
             report => {
                 let conn = bytes[2];
                 if conn > 3 {
@@ -424,6 +483,7 @@ impl SteelseriesEngine {
                     Link::headset(conn == 3),
                     Some(report.level(bytes[offset])?),
                     dongle_charge(bytes[offset + 1])?,
+                    None,
                 )
             }
         };
@@ -434,7 +494,11 @@ impl SteelseriesEngine {
             Source::Push
         };
 
-        Some(self.update(link.up(), level, Some(charge), source))
+        let mut actions = self.update(link.up(), level, Some(charge), source);
+        if let Some(spare) = spare {
+            actions.extend(self.spare_update(spare, source));
+        }
+        Some(actions)
     }
 
     fn dongle_event(&mut self, bytes: &[u8]) -> Option<Vec<Action>> {
@@ -472,21 +536,23 @@ impl SteelseriesEngine {
     fn station_event(&mut self, bytes: &[u8]) -> Option<Vec<Action>> {
         match *bytes {
             [0x07, 0xB5, _, _, link, ..] => Some(self.link_event(radio_link(link)?)),
-            [0x07, 0xB7, raw, _, state, ..] => {
-                let level = self.report.level(raw)?;
-
+            [0x07, 0xB7, raw, spare_raw, state, ..] => {
                 let charge = if state == 4 {
                     Charge::NotCharging
                 } else {
                     station_status_charge(state)?
                 };
-
-                if self.link == Some(Link::DOWN)
-                    || (self.link.is_none() && !self.registered && charge == Charge::Unknown)
+                let level = station_level(self.report, raw)?;
+                let spare = station_level(self.report, spare_raw)?;
+                let mut actions = Vec::new();
+                if let Some(level) = level
+                    && self.link != Some(Link::DOWN)
+                    && !(self.link.is_none() && !self.registered && charge == Charge::Unknown)
                 {
-                    return None;
+                    actions.extend(self.update(true, Some(level), Some(charge), Source::Push));
                 }
-                Some(self.update(true, Some(level), Some(charge), Source::Push))
+                actions.extend(self.spare_update(spare, Source::Push));
+                Some(actions)
             }
             _ => None,
         }

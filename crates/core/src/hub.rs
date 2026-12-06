@@ -1027,7 +1027,13 @@ impl Hub {
             state.source = source;
             state.updated_ms = updated_ms;
         }
-        if let Some(name) = catalog_name {
+        let is_hidpp = self
+            .engines
+            .get(&gid)
+            .is_some_and(|slot| slot.kind == EngineKind::Hidpp);
+        if let Some(name) = catalog_name
+            && (is_hidpp || initial.name.is_none())
+        {
             state.name = name;
         }
         if initial.presence.is_none() {
