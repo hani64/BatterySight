@@ -188,6 +188,38 @@ fn rapoo_vt9_pro_legacy_bb_b0() {
 }
 
 #[test]
+fn rapoo_vt3_pro_max_and_nordic_v2_catalog_entries_replay() {
+    replay(
+        collection(0x1244, 2, 7),
+        &LEGACY,
+        "Rapoo VT3 Pro Max",
+        98,
+        Via::Receiver,
+    );
+    for (dongle, wired, name) in [
+        (0x14A1, 0x46A1, "Rapoo VT3 Air / VT0 Air MAX"),
+        (0x14A2, 0x46A2, "Rapoo VT3S Air Max"),
+        (0x14A5, 0x46A5, "Rapoo VT3 Pro V2"),
+        (0x14A6, 0x46A6, "Rapoo VT3S Pro V2"),
+        (0x1B06, 0x4B06, "Rapoo VT3 Max V2"),
+        (0x146D, 0x466D, "Rapoo VT3 Max Master V2"),
+        (0x14A7, 0x46A7, "Rapoo VT7 Pro V2"),
+        (0x14A8, 0x46A8, "Rapoo VT7S Pro V2"),
+        (0x1B10, 0x4B10, "Rapoo VT9 Air Max V2"),
+        (0x1410, 0x4610, "Rapoo VT0"),
+        (0x1420, 0x4620, "Rapoo VT0 Max"),
+    ] {
+        let mut status = NORDIC;
+        status[7] = 0;
+        status[13] = (wired & 0xFF) as u8;
+        status[14] = (wired >> 8) as u8;
+        replay(collection(dongle, 2, 19), &status, name, 65, Via::Receiver);
+        status[1] = 0x22;
+        replay(collection(wired, 2, 19), &status, name, 65, Via::Usb);
+    }
+}
+
+#[test]
 fn rapoo_vt9_pro_185a_legacy_bb_b0() {
     let mut status = LEGACY;
     status[2] = 0x42;
