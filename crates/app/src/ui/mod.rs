@@ -346,6 +346,8 @@ thread_local! {
 
     static TIPS_PENDING: Cell<bool> = const { Cell::new(false) };
 
+    static ENV_PENDING: Cell<bool> = const { Cell::new(false) };
+
     static MENU_OPEN: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -1237,7 +1239,7 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_TIMER => watchdog::beat(),
 
-        WM_SETTINGCHANGE | WM_DISPLAYCHANGE => post(WM_APP_ENVIRONMENT),
+        WM_SETTINGCHANGE | WM_DISPLAYCHANGE => post_once(&ENV_PENDING, WM_APP_ENVIRONMENT),
         WM_POWERBROADCAST => {
             match wp.0 as u32 {
                 PBT_APMSUSPEND => post(WM_APP_SUSPENDING),
@@ -1269,6 +1271,7 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             match msg {
                 WM_APP_LAYOUT => LAYOUT_PENDING.set(false),
+                WM_APP_ENVIRONMENT => ENV_PENDING.set(false),
                 WM_APP_HOVER => HOVER_PENDING.set(false),
                 WM_APP_TIPS => TIPS_PENDING.set(false),
                 _ => {}

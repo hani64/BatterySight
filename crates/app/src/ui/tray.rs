@@ -249,8 +249,15 @@ fn set_tip(dst: &mut [u16], tip: &str) {
 
 fn copy_wide(dst: &mut [u16], s: &str) {
     let room = dst.len().saturating_sub(1);
-    for (d, c) in dst[..room].iter_mut().zip(s.encode_utf16()) {
-        *d = c;
+    let mut i = 0;
+    let mut buf = [0u16; 2];
+    for c in s.chars() {
+        let units = c.encode_utf16(&mut buf);
+        if i + units.len() > room {
+            break;
+        }
+        dst[i..i + units.len()].copy_from_slice(units);
+        i += units.len();
     }
 }
 
@@ -500,5 +507,17 @@ pub(super) mod tests {
         assert!(fitted.encode_utf16().count() <= 127);
         assert!(fitted.starts_with("😀"));
         assert!(fitted.ends_with("… · 80%\n3 min ago · about 9 h left"));
+    }
+
+    #[test]
+    fn copy_wide_does_not_split_utf16_surrogate_pairs() {
+        let mut dst = [0u16; 4];
+        copy_wide(&mut dst, "ab🔋c");
+        assert_eq!(dst, [u16::from(b'a'), u16::from(b'b'), 0, 0]);
+
+        let mut exact = [0u16; 5];
+        copy_wide(&mut exact, "ab🔋c");
+        let len = exact.iter().position(|&u| u == 0).unwrap();
+        assert_eq!(String::from_utf16(&exact[..len]).unwrap(), "ab🔋");
     }
 }

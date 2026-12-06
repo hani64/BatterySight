@@ -4,9 +4,10 @@ use batterysight_core::history::{Sample, provisional};
 use batterysight_core::model::{Charge, CoarseLevel, Level, Presence};
 use windows::Win32::Foundation::{COLORREF, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::{
-    CreatePen, CreateSolidBrush, DeleteObject, Ellipse, FillRect, GetTextExtentPoint32W,
-    GetTextMetricsW, HDC, IntersectClipRect, LineTo, MoveToEx, PS_DOT, PS_SOLID, Polyline,
-    RestoreDC, SaveDC, SelectObject, SetBkMode, SetTextColor, TEXTMETRICW, TRANSPARENT, TextOutW,
+    COLOR_WINDOW, COLOR_WINDOWTEXT, CreatePen, CreateSolidBrush, DeleteObject, Ellipse, FillRect,
+    GetSysColor, GetTextExtentPoint32W, GetTextMetricsW, HDC, IntersectClipRect, LineTo, MoveToEx,
+    PS_DOT, PS_SOLID, Polyline, RestoreDC, SaveDC, SelectObject, SetBkMode, SetTextColor,
+    TEXTMETRICW, TRANSPARENT, TextOutW,
 };
 
 use super::dwrite::{Stroke, StrokeKind};
@@ -353,26 +354,59 @@ fn start_label(span_ms: u64) -> String {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Colors {
     background: COLORREF,
     grid: COLORREF,
     text: COLORREF,
     line: COLORREF,
+    line_rgb: [u8; 3],
     charging: COLORREF,
 }
 
-const COLORS: Colors = Colors {
+const LIGHT_COLORS: Colors = Colors {
     background: rgb(255, 255, 255),
     grid: rgb(229, 229, 229),
     text: rgb(96, 96, 96),
     line: rgb(LINE_RGB[0], LINE_RGB[1], LINE_RGB[2]),
+    line_rgb: LINE_RGB,
     charging: rgb(223, 246, 221),
 };
 
 const LINE_RGB: [u8; 3] = [0, 103, 192];
+const DARK_LINE_RGB: [u8; 3] = [96, 205, 255];
 
 const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     COLORREF(r as u32 | ((g as u32) << 8) | ((b as u32) << 16))
+}
+
+fn colors_for(window_bg: COLORREF, window_text: COLORREF) -> Colors {
+    let r = window_bg.0 & 0xFF;
+    let g = (window_bg.0 >> 8) & 0xFF;
+    let b = (window_bg.0 >> 16) & 0xFF;
+    let luma = (r * 299 + g * 587 + b * 114) / 1000;
+    if luma >= 128 {
+        LIGHT_COLORS
+    } else {
+        Colors {
+            background: window_bg,
+            grid: rgb(64, 64, 64),
+            text: window_text,
+            line: rgb(DARK_LINE_RGB[0], DARK_LINE_RGB[1], DARK_LINE_RGB[2]),
+            line_rgb: DARK_LINE_RGB,
+            charging: rgb(27, 58, 35),
+        }
+    }
+}
+
+fn system_colors() -> Colors {
+    let (bg, fg) = unsafe {
+        (
+            COLORREF(GetSysColor(COLOR_WINDOW)),
+            COLORREF(GetSysColor(COLOR_WINDOWTEXT)),
+        )
+    };
+    colors_for(bg, fg)
 }
 
 pub fn paint(dc: HDC, rect: RECT, samples: &[Sample], window: Duration) {
@@ -380,7 +414,7 @@ pub fn paint(dc: HDC, rect: RECT, samples: &[Sample], window: Duration) {
     let span = u64::try_from(window.as_millis()).unwrap_or(u64::MAX).max(1);
     let from = now.saturating_sub(span);
     let plot = plot(samples, from, now);
-    let colors = &COLORS;
+    let colors = system_colors();
 
     unsafe {
         let saved = SaveDC(dc);
@@ -474,9 +508,11 @@ pub fn paint(dc: HDC, rect: RECT, samples: &[Sample], window: Duration) {
             .collect();
 
         let width = text_h as f32 / 7.0;
-        let smooth =
-            super::dwrite::with(|e| e.stroke(dc, bounds, &strokes, LINE_RGB, width).map(Some))
-                .is_some();
+        let smooth = super::dwrite::with(|e| {
+            e.stroke(dc, bounds, &strokes, colors.line_rgb, width)
+                .map(Some)
+        })
+        .is_some();
         IntersectClipRect(dc, bounds.left, bounds.top, bounds.right, bounds.bottom);
         let line_pen = CreatePen(PS_SOLID, thick, colors.line);
         let bridge_pen = CreatePen(PS_DOT, 1, colors.line);
@@ -1070,5 +1106,15 @@ mod tests {
         assert_eq!(c.bridges.len(), 2);
         assert_eq!(c.lines[1].points.len(), 1);
         assert!(c.lines[1].bridged, "bridged 1-point vertex is not a 2x dot");
+    }
+
+    #[test]
+    fn chart_palette_keeps_light_defaults_and_adapts_to_dark_system_theme() {
+        assert_eq!(colors_for(rgb(255, 255, 255), rgb(0, 0, 0)), LIGHT_COLORS);
+        let dark = colors_for(rgb(0, 0, 0), rgb(255, 255, 255));
+        assert_eq!(dark.background, rgb(0, 0, 0));
+        assert_eq!(dark.text, rgb(255, 255, 255));
+        assert_eq!(dark.line_rgb, DARK_LINE_RGB);
+        assert_ne!(dark.charging, LIGHT_COLORS.charging);
     }
 }
