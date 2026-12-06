@@ -183,15 +183,14 @@ impl Widgets {
         let offset = self.offset;
         let bars = select(&taskbars(), &self.monitors, monitor_device, |bar| {
             let bar_rect = window_rect(bar);
-            if anchor_x(bar, parts, bar_rect).is_some() {
-                return true;
-            }
-            if side != WidgetSide::Left || !is_xaml(bar) {
+            let right_anchor = anchor_x(bar, parts, bar_rect);
+            let xaml = is_xaml(bar);
+            let center_left = (side == WidgetSide::Left && xaml)
+                .then(|| center_left_x(bar, parts, bar_rect))
+                .flatten();
+            if right_anchor.is_none() && center_left.is_none() {
                 return false;
             }
-            let Some(center_left) = center_left_x(bar, parts, bar_rect) else {
-                return false;
-            };
             let dpi = unsafe { GetDpiForWindow(bar) }.max(96);
             let height = client_rect(bar).bottom;
             let strip_width = widgets
@@ -215,10 +214,10 @@ impl Widgets {
                 gap: 4 * dpi as i32 / 96,
                 side,
                 offset_px: i32::from(offset) * dpi as i32 / 96,
-                right_anchor: None,
+                right_anchor,
                 obstacles: &obs,
-                center_left: Some(center_left),
-                is_xaml: true,
+                center_left,
+                is_xaml: xaml,
             };
             place_widget(&placement).is_some()
         });
@@ -756,11 +755,14 @@ fn place_widget(input: &PlacementInput<'_>) -> Option<(i32, bool)> {
     }
     let anchor = input.right_anchor?;
     let natural_right = step_past(anchor, input.strip_width + input.gap, input.obstacles);
+    let edge_min = input.bar_rect.left + input.gap;
+    let max_left = natural_right - input.strip_width - input.gap;
+    if max_left < edge_min {
+        return None;
+    }
     let target_right = natural_right.saturating_sub(input.offset_px);
     let stepped_right = step_past(target_right, input.strip_width + input.gap, input.obstacles);
-    let edge_min = input.bar_rect.left + input.gap;
     let clear_min = step_past_right(edge_min, input.strip_width, input.gap, input.obstacles);
-    let max_left = (natural_right - input.strip_width - input.gap).max(edge_min);
     let min_left = clear_min.min(max_left);
     let mut left = (stepped_right - input.strip_width - input.gap).clamp(min_left, max_left);
     if overlaps_obstacle(left, input.strip_width, input.obstacles) {
@@ -1677,6 +1679,35 @@ mod tests {
         let (left, on_left) = place_widget(&two_obstacles).unwrap();
         assert!(!on_left);
         assert!(!overlaps_obstacle(left, 102, two_obstacles.obstacles));
+    }
+
+    #[test]
+    fn place_widget_right_returns_none_when_strip_exceeds_available_room() {
+        let bar = RECT {
+            left: 0,
+            top: 1032,
+            right: 1920,
+            bottom: 1080,
+        };
+        let too_wide = PlacementInput {
+            bar_rect: bar,
+            strip_width: 200,
+            gap: 4,
+            side: WidgetSide::Right,
+            offset_px: 0,
+            right_anchor: Some(150),
+            obstacles: &[],
+            center_left: None,
+            is_xaml: true,
+        };
+        assert_eq!(place_widget(&too_wide), None);
+
+        let blocked_right = PlacementInput {
+            right_anchor: Some(300),
+            obstacles: &[(12, 152)],
+            ..too_wide
+        };
+        assert_eq!(place_widget(&blocked_right), None);
     }
 
     #[test]
