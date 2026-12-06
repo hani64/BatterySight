@@ -164,7 +164,7 @@ impl HyperxReport {
             (Self::Ngenuity3, [0x0D, 0x02, 0x03, _, 0x0A, value, ..]) => {
                 (None, Charging(charge(*value, true)?))
             }
-            (Self::Ngenuity3, [0x0D, 0x02, 0x03, _, 0x0C, state, ..]) => (None, Link(*state == 2)),
+            (Self::Ngenuity3, [0x0D, 0x02, 0x03, _, 0x0C, state, ..]) => (None, Link(*state == 1)),
             (Self::Ngenuity3, [0x0D, 0x02, 0x03, _, 0x03, ..]) => (None, Mute),
             _ => return None,
         })
