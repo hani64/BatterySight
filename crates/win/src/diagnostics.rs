@@ -364,6 +364,7 @@ impl Capture {
             if now >= deadline {
                 break;
             }
+            let mut wrote = false;
             for event in self.reactor.wait(Some(deadline), now) {
                 let (collection, bytes) = match event {
                     OsEvent::Report { collection, bytes } => (collection, Some(bytes)),
@@ -378,6 +379,7 @@ impl Capture {
                     Some(bytes) => {
                         reports += 1;
                         writeln!(out, "{ms}\tc{}\t{}", opened.label, render(&bytes))?;
+                        wrote = true;
                     }
                     None if opened.reading => {
                         opened.reading = false;
@@ -386,9 +388,13 @@ impl Capture {
                             "# {ms}\tc{}\tread failed; no more reports",
                             opened.label
                         )?;
+                        wrote = true;
                     }
                     None => {}
                 }
+            }
+            if wrote {
+                out.flush()?;
             }
             if self.opened.iter().all(|o| !o.reading) {
                 writeln!(
@@ -691,5 +697,43 @@ mod tests {
             "{error}"
         );
         assert!(text(out).contains("\tc1\tread failed"));
+    }
+
+    #[test]
+    fn capture_flushes_output_after_each_report_batch() {
+        struct FlushCounter {
+            bytes: Vec<u8>,
+            flushes: usize,
+        }
+
+        impl Write for FlushCounter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.bytes.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                self.flushes += 1;
+                Ok(())
+            }
+        }
+
+        let (server, mut vendor) = Server::new(PIPE_ACCESS_OUTBOUND);
+        vendor.collection.vid = 0x1234;
+        vendor.collection.pid = 0x5678;
+        let mut capture = Capture::open(0x1234, 0x5678, vec![vendor]).unwrap();
+        server.send(&[0x10, 0x01, 0x42]);
+        let mut out = FlushCounter {
+            bytes: Vec::new(),
+            flushes: 0,
+        };
+        let reports = capture.run(200, &mut out).unwrap();
+        assert_eq!(reports, 1);
+        assert!(
+            out.flushes >= 2,
+            "expected batch flush plus end flush, got {}",
+            out.flushes
+        );
+        assert!(text(out.bytes).contains("\tc1\t10 01 42"));
     }
 }
