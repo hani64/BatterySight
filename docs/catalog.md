@@ -12,7 +12,7 @@ Each `[[device]]` row declares:
   - `pids`: Direct USB product IDs (the device itself on cable, or a dedicated single-device dongle/base station).
   - `wpids`: Wireless product IDs reported by a receiver for a paired slot; a receiver's own USB PID never identifies paired devices.
 - `kind`: `mouse`, `keyboard`, `headset`, `speaker`, `controller`, or `other`.
-- `engine`: Protocol engine (`hidpp`, `steelseries`, `hyperx`, `rapoo`, `sonix`).
+- `engine`: Protocol engine (`hidpp`, `steelseries`, `hyperx`, `rapoo`, `sonix`, `corsair-void`).
 - `status`: `hardware-tested`, `source-verified`, or `community-tested`. `generic` is rejected in catalog files (`parse_status`) because it is runtime-only for uncataloged family matches.
 - `source`: Mandatory non-empty verification evidence (`CatalogError::EmptySource`).
 - `receive` / `send`: Optional `CollectionSelector` tables (`usage_page`, `usage`, `interface`, `input_len`, `output_len`, `feature_len`, `product`). All specified fields must match the same HID top-level collection. `product` is an ASCII case-insensitive substring of the OS-cached PnP product name (never a HID string request).
@@ -60,3 +60,7 @@ Each `[[device]]` row declares:
 
 - Rapoo VT interrupt input only; no vendor family fallback and no command selectors (strictly read-only passive listening).
 - For `CH584` entries, Rapoo A HUB identifies the input handler and collection without a fixed descriptor input width; the status body requires eight payload bytes.
+
+### Corsair (`crates/core/catalog/corsair.toml`)
+
+- Legacy Void / Void Pro / Void Elite Wireless and HS70 / HS70 Pro Wireless dongles (`0x1B1C`, `engine = "corsair-void"`), selecting vendor collection `FFC5:0001` on interface 3 (`send` carries both `[0xC9, 0x64]` output probes and `0x64` input pushes).

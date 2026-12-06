@@ -13,6 +13,8 @@ pub enum EngineKind {
     Steelseries,
     Hyperx,
     Sonix,
+    #[serde(rename = "corsair-void")]
+    CorsairVoid,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -214,6 +216,7 @@ const BUILTIN_FILES: &[&str] = &[
     include_str!("../catalog/steelseries.toml"),
     include_str!("../catalog/hyperx.toml"),
     include_str!("../catalog/pulsar.toml"),
+    include_str!("../catalog/corsair.toml"),
 ];
 
 impl Catalog {

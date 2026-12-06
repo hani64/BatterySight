@@ -66,6 +66,13 @@
   - Authority is acquired on the link edge itself so a late `Tick` cannot revive an expired edge.
   - Feinmann has no verified wake event to clear a previous terminal `05`.
 
+## Corsair Legacy Void / HS70
+
+`crates/core/src/engines/corsair_void.rs` implements `CorsairVoidEngine` for legacy pre-Bragi Corsair Void / Void Pro / Void Elite / HS70 / HS70 Pro wireless headsets (`0x1B1C`, `FFC5:0001` interface 3).
+
+- Sends only zero-padded `[0xC9, 0x64]` (`BytePattern::ZeroPadded`, never `0xC8`, audible `0xCA`, or `0xFF`) once 100 ms (`SETTLE_MS`) after arrival, on `Resume`, and on `RefreshNow`, relying on unsolicited `0x64` input reports otherwise (zero idle polling).
+- Decodes 5-byte `0x64` input reports: low 7 bits of `[2]` = percent (`0..=100`, bit 7 is mic boom), `[3]` = connection (`16` wired, `177` wireless, `49`/`51`/`52` disconnected), `[4]` = status (`0` disconnected, `1..=3` discharging, `4` full = `100%`, `5` charging — omits the raw level while charging because firmware over-reports by ~54 points).
+
 ## System Path Parsing
 
 `crates/win/src/system/mod.rs` classifies HID device paths purely from Configuration Manager path strings without opening any device:
