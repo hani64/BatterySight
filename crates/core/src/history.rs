@@ -349,7 +349,7 @@ pub fn provisional(samples: &[Sample], i: usize) -> bool {
             && s.millivolts.is_some()
             && s.level.is_some()
             && i.checked_sub(1)
-                .is_none_or(|p| samples[p].presence != Presence::Online)
+                .is_none_or(|p| samples[p].presence != Presence::Online && !samples[p].is_break())
     };
     if !woke(i) {
         return false;
@@ -949,5 +949,20 @@ mod tests {
         };
         assert!(provisional(&wake_then_use(10 * MIN), 1));
         assert!(!provisional(&wake_then_use(10 * MIN + 1), 1));
+    }
+
+    #[test]
+    fn session_break_before_voltage_push_is_not_provisional() {
+        let s = vec![
+            sample(T0, 80),
+            Sample::session_break(DeviceKey("logi:4082:1".into()), T0 + 30 * MIN),
+            Sample {
+                millivolts: Some(3_850),
+                source: Source::Push,
+                ..sample(T0 + 31 * MIN, 79)
+            },
+            sample(T0 + 32 * MIN, 79),
+        ];
+        assert!(!provisional(&s, 2));
     }
 }

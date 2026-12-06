@@ -120,8 +120,8 @@ impl DeviceState {
         }
         if let Some(level) = u.level {
             self.level = Some(level);
-        }
-        if let Some(mv) = u.millivolts {
+            self.millivolts = u.millivolts;
+        } else if let Some(mv) = u.millivolts {
             self.millivolts = Some(mv);
         }
         if let Some(charge) = u.charge {
@@ -221,5 +221,21 @@ mod tests {
         assert_eq!(s.source, Source::Push);
         assert_eq!(s.updated_ms, 9_000);
         assert_eq!(s.verification, Verification::SourceVerified);
+    }
+
+    #[test]
+    fn level_update_without_millivolts_clears_stale_millivolts() {
+        let mut s = state();
+        let u = DeviceUpdate {
+            level: Some(Level::Percent(68)),
+            millivolts: None,
+            charge: Some(Charge::Discharging),
+            presence: Some(Presence::Online),
+            ..update(s.key.clone())
+        };
+        s.apply(&u, 6_000);
+        assert_eq!(s.level, Some(Level::Percent(68)));
+        assert_eq!(s.millivolts, None);
+        assert_eq!(s.source, Source::Push);
     }
 }

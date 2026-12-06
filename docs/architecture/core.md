@@ -13,7 +13,7 @@
 - `Via`: transport reached through (`Receiver`, `Usb`, `Bluetooth`).
 - `Verification`: verification level (`HardwareTested`, `SourceVerified`, `CommunityTested`, runtime-only `Generic`).
 - `Source`: reading origin (`Push`, `Query`, `Os`).
-- `DeviceState` and `DeviceUpdate`: partial merge (`DeviceState::apply`) where `None` leaves existing fields untouched and sleeping/offline states preserve the last known battery level; `DeviceState` also carries `poll_min_ms` (minimum interval floor for audio or awake-signal reads) and `reports_changes` (whether the device reports battery changes on its own).
+- `DeviceState` and `DeviceUpdate`: partial merge (`DeviceState::apply`) where `None` leaves existing fields untouched, sleeping/offline updates without a new `level` preserve the last known `level` and `millivolts`, and any update supplying a new `level` replaces `millivolts` (`None` clears stale voltage); `DeviceState` also carries `poll_min_ms` (minimum interval floor for audio or awake-signal reads) and `reports_changes` (whether the device reports battery changes on its own).
 - `SystemObservation`: reading from a Windows system provider (`bluetooth`, `xbox`) that bypasses HID grant routing.
 
 ## Monotonic Time
@@ -78,7 +78,7 @@
 - **Constants**: `RECORD_EVERY_MS` (30 min for unchanged fresh readings), `KEEP_MS` (30 days), `FUTURE_SLACK_MS` (1 day tolerance for clock adjustments), `MIN_SPAN_MS` (2 h) and `MIN_POINTS` (3) for time-left estimates, `PROVISIONAL_MS` (10 min wake-reading suppression window), and `MAX_UNIX_MS` timestamp sanity ceiling (rejecting `>= 2286` torn-line concatenations).
 - **TSV format (`Sample::to_line`, `Sample::parse`)**: tab-separated `time`, `key`, `level` (percent, coarse word, or `-`), `charge`, `presence`, `millivolts` (or `-`), `source`. Keys containing tabs or newlines are skipped. Strict field validation rejects torn or merged lines and percentages `> 100`.
 - **Session breaks (`Sample::session_break`, `Recorder::session_break`)**: written as an offline sample with empty level/millivolts, unknown charge, and `Source::Os` on startup, suspend, and resume so discharge spans and chart lines break cleanly across unobserved periods. Repeated breaks without an intervening reading add nothing.
-- **Provisional wake readings (`provisional`)**: a voltage-derived wake push (`millivolts.is_some()` after a non-awake sample) followed within 10 min by an in-use awake reading yields to the in-use reading in charts and `time_left` estimates (preventing rested-battery voltage inflation).
+- **Provisional wake readings (`provisional`)**: a voltage-derived wake push (`millivolts.is_some()` after a non-awake sample that is not a session break) followed within 10 min by an in-use awake reading yields to the in-use reading in charts and `time_left` estimates (preventing rested-battery voltage inflation without dropping readings after app start or resume).
 - **Time-left estimate (`time_left`, `left_hours`, `time_left_text`)**: walks backward over the most recent qualifying awake discharging span (`>= 2 h`, `>= 3` samples, non-rising percent) and projects remaining time from the latest sample's level (rounded to nearest hour; `0` formats as `"less than 1 h"`).
 
 ## Settings
