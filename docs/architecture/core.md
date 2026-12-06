@@ -85,7 +85,7 @@
 
 `crates/core/src/settings.rs` models hand-editable `settings.toml` persistence:
 
-- Fields: `order`, `hidden`, `thresholds` (`1..=100` or `Off`, default `15%`), `intervals` (`1..=1440` min), `monitors` (`MonitorChoice`: `All`, `Main`, `Named(szDevice)`), `display` (`DisplayMode`: widget vs. tray icons), `autostart`, and `names` (last-seen names for history display of disconnected devices).
+- Fields: `order`, `hidden`, `thresholds` (`1..=100` or `Off`, default `15%`), `intervals` (`1..=1440` min), `monitors` (`MonitorChoice`: `All`, `Main`, `Named(szDevice)`), `display` (`DisplayMode`: widget vs. tray icons), `widget_side` (`WidgetSide`: `Right` or `Left`), `widget_offset` (`0..=2000`, 96-DPI DIPs inward from the chosen anchor, nudged in `WIDGET_OFFSET_STEP` = 16 DIP increments via `nudge_widget_left`/`nudge_widget_right`), `autostart`, and `names` (last-seen names for history display of disconnected devices).
 - **Atomic validation**: unknown fields are ignored for forward compatibility, while any wrong-shape or out-of-range field rejects the whole file (`SettingsError`) so a hand edit is never half-applied.
 - `Settings::ordered` places known devices in user order and appends new devices stably in snapshot order; `move_left` / `move_right` swap only across visible devices while keeping hidden devices in place.
 

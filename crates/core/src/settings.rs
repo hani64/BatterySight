@@ -26,6 +26,10 @@ pub const DEFAULT_THRESHOLD: Threshold = Threshold::Percent(15);
 
 pub const INTERVAL_MAX_MIN: u16 = 1440;
 
+pub const WIDGET_OFFSET_MAX: u16 = 2000;
+
+pub const WIDGET_OFFSET_STEP: u16 = 16;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum MonitorChoice {
     #[default]
@@ -42,6 +46,13 @@ pub enum DisplayMode {
     Tray,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WidgetSide {
+    #[default]
+    Right,
+    Left,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     pub order: Vec<DeviceKey>,
@@ -51,6 +62,8 @@ pub struct Settings {
     pub intervals: BTreeMap<DeviceKey, u16>,
     pub monitors: MonitorChoice,
     pub display: DisplayMode,
+    pub widget_side: WidgetSide,
+    pub widget_offset: u16,
     pub autostart: bool,
 
     pub names: BTreeMap<DeviceKey, String>,
@@ -142,6 +155,17 @@ impl Settings {
                 _ => return Err(invalid("display", "expected \"widget\" or \"tray\"")),
             };
         }
+        if let Some(value) = table.get("widget_side") {
+            settings.widget_side = match value.as_str() {
+                Some("right") => WidgetSide::Right,
+                Some("left") => WidgetSide::Left,
+                _ => return Err(invalid("widget_side", "expected \"right\" or \"left\"")),
+            };
+        }
+        if let Some(value) = table.get("widget_offset") {
+            settings.widget_offset = widget_offset_of(value)
+                .ok_or_else(|| invalid("widget_offset", WIDGET_OFFSET_FORM))?;
+        }
         if let Some(value) = table.get("autostart") {
             settings.autostart = value
                 .as_bool()
@@ -155,7 +179,9 @@ impl Settings {
             "# BatterySight settings. Keys are device keys.\n\
              # thresholds: 1 to 100 (percent) or \"off\"; a device without one uses 15.\n\
              # monitors: \"all\", \"main\" or { named = \"<monitor device name>\" }.\n\
-             # display: \"widget\" or \"tray\".\n",
+             # display: \"widget\" or \"tray\".\n\
+             # widget_side: \"right\" or \"left\" (centered Windows 11 taskbar).\n\
+             # widget_offset: 0 to 2000 (96-DPI pixels inward from the anchor).\n",
         );
         let list = |keys: &mut dyn Iterator<Item = &DeviceKey>| {
             let quoted: Vec<String> = keys.map(|k| quote(&k.0)).collect();
@@ -170,11 +196,18 @@ impl Settings {
             DisplayMode::Widget => "widget",
             DisplayMode::Tray => "tray",
         };
+        let widget_side = match self.widget_side {
+            WidgetSide::Right => "right",
+            WidgetSide::Left => "left",
+        };
+        let widget_offset = self.widget_offset.min(WIDGET_OFFSET_MAX);
 
         let _ = writeln!(out, "order = {}", list(&mut self.order.iter()));
         let _ = writeln!(out, "hidden = {}", list(&mut self.hidden.iter()));
         let _ = writeln!(out, "monitors = {monitors}");
         let _ = writeln!(out, "display = {}", quote(display));
+        let _ = writeln!(out, "widget_side = {}", quote(widget_side));
+        let _ = writeln!(out, "widget_offset = {widget_offset}");
         let _ = writeln!(out, "autostart = {}", self.autostart);
         out.push_str("\n[thresholds]\n");
         for (key, threshold) in &self.thresholds {
@@ -270,6 +303,38 @@ impl Settings {
         self.thresholds.insert(key.clone(), threshold.clamped());
     }
 
+    pub fn set_widget_offset(&mut self, offset: u16) {
+        self.widget_offset = offset.min(WIDGET_OFFSET_MAX);
+    }
+
+    pub fn nudge_widget_left(&mut self, step: u16) {
+        self.nudge_widget_left_on(self.widget_side, step);
+    }
+
+    pub fn nudge_widget_right(&mut self, step: u16) {
+        self.nudge_widget_right_on(self.widget_side, step);
+    }
+
+    pub fn nudge_widget_left_on(&mut self, effective_side: WidgetSide, step: u16) {
+        self.widget_offset = match effective_side {
+            WidgetSide::Right => self
+                .widget_offset
+                .saturating_add(step)
+                .min(WIDGET_OFFSET_MAX),
+            WidgetSide::Left => self.widget_offset.saturating_sub(step),
+        };
+    }
+
+    pub fn nudge_widget_right_on(&mut self, effective_side: WidgetSide, step: u16) {
+        self.widget_offset = match effective_side {
+            WidgetSide::Right => self.widget_offset.saturating_sub(step),
+            WidgetSide::Left => self
+                .widget_offset
+                .saturating_add(step)
+                .min(WIDGET_OFFSET_MAX),
+        };
+    }
+
     fn shift(&mut self, key: &DeviceKey, visible: &[DeviceKey], left: bool) {
         for k in visible.iter().chain([key]) {
             if !self.order.contains(k) {
@@ -294,6 +359,7 @@ impl Settings {
 const THRESHOLD_FORM: &str = "expected 1 to 100 or \"off\"";
 const INTERVAL_FORM: &str = "expected whole minutes 1 to 1440";
 const MONITORS_FORM: &str = "expected \"all\", \"main\" or { named = \"<monitor>\" }";
+const WIDGET_OFFSET_FORM: &str = "expected 0 to 2000";
 
 fn invalid(field: &str, what: &str) -> SettingsError {
     SettingsError::Invalid(format!("{field}: {what}"))
@@ -330,6 +396,13 @@ fn interval_of(value: &Value) -> Option<u16> {
         Value::Integer(n) => u16::try_from(*n)
             .ok()
             .filter(|m| (1..=INTERVAL_MAX_MIN).contains(m)),
+        _ => None,
+    }
+}
+
+fn widget_offset_of(value: &Value) -> Option<u16> {
+    match value {
+        Value::Integer(n) => u16::try_from(*n).ok().filter(|o| *o <= WIDGET_OFFSET_MAX),
         _ => None,
     }
 }
@@ -392,6 +465,8 @@ mod tests {
             intervals: [(key("logi:0ABA:255"), 30)].into_iter().collect(),
             monitors: MonitorChoice::Named(r"\\.\DISPLAY2".into()),
             display: DisplayMode::Tray,
+            widget_side: WidgetSide::Left,
+            widget_offset: 64,
             autostart: true,
             names: [
                 (key("bt:0000000000000000000000000000000A"), "Buds".into()),
@@ -499,6 +574,11 @@ mod tests {
             "hidden = [true]",
             "autostart = \"yes\"",
             "display = \"tiles\"",
+            "widget_side = \"center\"",
+            "widget_side = 1",
+            "widget_offset = -1",
+            "widget_offset = 2001",
+            "widget_offset = \"16\"",
             "monitors = \"left\"",
             "monitors = { name = \"x\" }",
             "[thresholds]\na = 0",
@@ -654,5 +734,36 @@ mod tests {
         let k = key("logi:0ABA:255");
         settings.set_interval(&k, 10);
         assert_eq!(settings.interval_gaps()[&k], 600_000);
+    }
+
+    #[test]
+    fn widget_position_nudges_and_clamps() {
+        let mut s = Settings::default();
+        assert_eq!(s.widget_side, WidgetSide::Right);
+        assert_eq!(s.widget_offset, 0);
+
+        s.nudge_widget_right(WIDGET_OFFSET_STEP);
+        assert_eq!(s.widget_offset, 0);
+        s.nudge_widget_left(WIDGET_OFFSET_STEP);
+        assert_eq!(s.widget_offset, WIDGET_OFFSET_STEP);
+        s.nudge_widget_right(WIDGET_OFFSET_STEP);
+        assert_eq!(s.widget_offset, 0);
+
+        s.set_widget_offset(5000);
+        assert_eq!(s.widget_offset, WIDGET_OFFSET_MAX);
+
+        s.widget_side = WidgetSide::Left;
+        s.widget_offset = 0;
+        s.nudge_widget_left(WIDGET_OFFSET_STEP);
+        assert_eq!(s.widget_offset, 0);
+        s.nudge_widget_right(WIDGET_OFFSET_STEP);
+        assert_eq!(s.widget_offset, WIDGET_OFFSET_STEP);
+        s.nudge_widget_left(WIDGET_OFFSET_STEP);
+        assert_eq!(s.widget_offset, 0);
+
+        s.widget_offset = 5000;
+        let loaded = Settings::from_toml(&s.to_toml()).unwrap();
+        assert_eq!(loaded.widget_side, WidgetSide::Left);
+        assert_eq!(loaded.widget_offset, WIDGET_OFFSET_MAX);
     }
 }

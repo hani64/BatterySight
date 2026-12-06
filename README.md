@@ -106,7 +106,7 @@ Hover over a device for its name, level, status ("Connected", "3 min ago", "Asle
 
 - **Each device:** show or hide it, move it, and set its low-battery alert (off or 5–40 %, default 15 %).
 - **Check battery while in use:** for devices that stay quiet while in use (such as the PRO X Wireless), every 5–60 min (default 10), only while in use or charging.
-- **Battery history, Show on** (which monitors), **Show as** (widget or tray icons), **Start with Windows, Refresh now, Exit.**
+- **Battery history, Show on** (which monitors), **Taskbar position** (right next to the clock, left on a centered Windows 11 taskbar, plus nudging left or right), **Show as** (widget or tray icons), **Start with Windows, Refresh now, Exit.**
 
 <details>
 <summary>Details</summary>
@@ -114,6 +114,7 @@ Hover over a device for its name, level, status ("Connected", "3 min ago", "Asle
 - Low-battery notification: sent once when an awake, shown, unplugged device drops to its alert level; again after it charges or rises 10 points above it, after you change the level, or after a restart. Devices with only rough levels alert at Low or Critical. In widget mode a temporary tray icon carries it.
 - "Check battery while in use": the device's minimum is the shortest offered (5 min for the PRO X Wireless, 1 min for a Pulsar Fusion2); a shorter value in `settings.toml` counts as the minimum. The first check after a wake or plug-in comes at the minimum.
 - "Show as": a tray choice stays across restarts. When BatterySight switched to tray icons by itself, this menu says why; choosing the widget there retries it.
+- "Taskbar position": places the widget on the right next to the clock (default) or on the left edge of a centered Windows 11 taskbar (automatically falling back to the right on Windows 10, left-aligned taskbars, RTL taskbars, or when centered icons expand into the left space), and lets you nudge the horizontal offset left or right in 16-pixel (96-DPI) steps or reset it (`widget_side` and `widget_offset` in `settings.toml`).
 - "Start with Windows" uses `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. It shows unticked while Task Manager's Startup apps disables BatterySight; ticking it re-enables it there.
 - One BatterySight runs per session; starting another does nothing.
 

@@ -398,9 +398,14 @@ pub fn run(options: &Options, store: Store, mut settings: Settings, samples: Vec
     let plain = views(&states, &settings, None);
     let widgets = match options.tray {
         Some(reason) => Err(reason),
-        None => {
-            Widgets::new(&plain, light, &settings.monitors).map_err(|_| TrayReason::CreateFailed)
-        }
+        None => Widgets::new(
+            &plain,
+            light,
+            &settings.monitors,
+            settings.widget_side,
+            settings.widget_offset,
+        )
+        .map_err(|_| TrayReason::CreateFailed),
     };
     let (surface, tray_reason, views) = match widgets {
         Ok(widgets) => {
@@ -767,7 +772,13 @@ impl Ui {
 
     fn show(&mut self) {
         let result = match &mut self.surface {
-            Surface::Widgets(w) => w.layout(&self.views, self.light, &self.settings.monitors),
+            Surface::Widgets(w) => w.layout(
+                &self.views,
+                self.light,
+                &self.settings.monitors,
+                self.settings.widget_side,
+                self.settings.widget_offset,
+            ),
             Surface::Tray(t) => {
                 t.show(&self.views, self.light);
                 Ok(())
@@ -817,9 +828,15 @@ impl Ui {
         }
 
         let widgets = if widget::primary_anchor_ready() {
-            Widgets::new(&self.views, self.light, &self.settings.monitors)
-                .ok()
-                .filter(Widgets::shown)
+            Widgets::new(
+                &self.views,
+                self.light,
+                &self.settings.monitors,
+                self.settings.widget_side,
+                self.settings.widget_offset,
+            )
+            .ok()
+            .filter(Widgets::shown)
         } else {
             None
         };
@@ -845,7 +862,13 @@ impl Ui {
 
         let _ = unsafe { KillTimer(Some(self.host), SELF_RETRY_TIMER) };
         self.self_retry = None;
-        match Widgets::new(&self.views, self.light, &self.settings.monitors) {
+        match Widgets::new(
+            &self.views,
+            self.light,
+            &self.settings.monitors,
+            self.settings.widget_side,
+            self.settings.widget_offset,
+        ) {
             Ok(widgets) => {
                 self.tray_reason = None;
 
@@ -898,7 +921,8 @@ impl Ui {
             _ => {}
         }
         let shown = self.shown_keys();
-        let changed = menu::change(&mut self.settings, &command, &shown);
+        let effective_side = self.effective_widget_side();
+        let changed = menu::change(&mut self.settings, &command, &shown, effective_side);
         match command {
             MenuCommand::ShowAs(DisplayMode::Widget) => self.choose_widget(),
             MenuCommand::ShowAs(DisplayMode::Tray) => self.choose_tray(),
@@ -912,9 +936,14 @@ impl Ui {
             }
 
             MenuCommand::Interval(..) => self.runtime.set_intervals(self.settings.interval_gaps()),
-            MenuCommand::ShowOn(_) => {
+            MenuCommand::ShowOn(_)
+            | MenuCommand::WidgetSide(_)
+            | MenuCommand::NudgeWidgetLeft
+            | MenuCommand::NudgeWidgetRight
+            | MenuCommand::ResetWidgetOffset => {
                 if matches!(self.surface, Surface::Widgets(_)) {
                     self.show();
+                    self.follow_hover(None);
                     if matches!(self.surface, Surface::Widgets(_)) {
                         check_widget_later(self.host);
                     }
@@ -960,6 +989,13 @@ impl Ui {
         unsafe { PostQuitMessage(0) };
     }
 
+    fn effective_widget_side(&self) -> batterysight_core::settings::WidgetSide {
+        match &self.surface {
+            Surface::Widgets(w) => w.effective_side(),
+            Surface::Tray(_) => self.settings.widget_side,
+        }
+    }
+
     fn menu_model(&self) -> Model {
         Model::new(
             &read_snapshot(&self.runtime),
@@ -967,6 +1003,7 @@ impl Ui {
             &widget::monitors(),
             self.tray_reason,
             self.exe.is_some(),
+            self.effective_widget_side(),
         )
     }
 }
