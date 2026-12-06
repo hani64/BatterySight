@@ -2373,3 +2373,16 @@ fn sonix_link_only_rearrival_does_not_replace_the_cached_battery_sample() {
     assert_eq!(state.presence, Presence::Online);
     assert_eq!(state.charge, Charge::Unknown);
 }
+
+#[test]
+fn sonix_push_proves_link_so_later_awake_pulse_is_not_dropped() {
+    let mut hub = hub();
+    sonix_arrival(&mut hub, 0x5402, 1_000);
+    sonix_send(hub.handle(HubInput::Tick, 1_000), None);
+    sonix_send(sonix_input(&mut hub, 2_000, SONIX_PUSH), None);
+    sonix_snapshot(&hub, 81, Charge::Charging, Source::Push);
+    sonix_send(
+        sonix_input(&mut hub, 602_000, SONIX_PULSE),
+        Some((ReportKind::GetFeature, 603_000)),
+    );
+}

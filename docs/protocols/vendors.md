@@ -62,7 +62,7 @@
   - Feature transactions budget a preflight `GET`, subsequent `GET`s, and at most two `SET`s within one bounded recovery deadline.
   - A link-down cancels the active conversation, but an already-submitted overlapped `GET` keeps the slot occupied until its deadline/dequeue.
 - **Fusion2 events**:
-  - `05 07` battery pushes appear at wake/cable transitions (not guaranteed on every percent change); a valid push before fallback dispatch cancels the fallback, while only a real link edge arms the fallback or admits level-triggered reads.
+  - `05 07` battery pushes appear at wake/cable transitions (not guaranteed on every percent change); a valid push marks the device linked (so subsequent `05 0D` awake pulses are accepted even if `05 08 01 01` was missed) and cancels any pending fallback dispatch, while only a real link edge arms the fallback or admits level-triggered reads.
   - Authority is acquired on the link edge itself so a late `Tick` cannot revive an expired edge.
   - Feinmann has no verified wake event to clear a previous terminal `05`.
 
