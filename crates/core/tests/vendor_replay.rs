@@ -2450,6 +2450,18 @@ fn corsair_void_legacy_probe_pushes_charging_and_disconnect() {
             }]
         );
 
+        assert!(
+            hub.handle(
+                HubInput::Report {
+                    collection: RX,
+                    origin: ReportOrigin::Input,
+                    bytes: vec![0x64, 0x00, 101, 177, 1],
+                },
+                105,
+            )
+            .is_empty()
+        );
+
         let out = hub.handle(
             HubInput::Report {
                 collection: RX,
@@ -2473,12 +2485,13 @@ fn corsair_void_legacy_probe_pushes_charging_and_disconnect() {
             HubInput::Report {
                 collection: RX,
                 origin: ReportOrigin::Input,
-                bytes: vec![0x64, 0x00, 100, 177, 5],
+                bytes: vec![0x64, 0x00, 100, 16, 5],
             },
             5_000,
         );
         assert_eq!(out, [HubOutput::StateChanged]);
         let state = &hub.snapshot()[0];
+        assert_eq!(state.via, Via::Usb);
         assert_eq!(state.level, Some(Level::Percent(74)));
         assert_eq!(state.charge, Charge::Charging);
         assert_eq!(state.source, Source::Push);

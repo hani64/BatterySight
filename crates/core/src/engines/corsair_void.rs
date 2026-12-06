@@ -66,6 +66,7 @@ pub(super) struct CorsairVoidEngine {
     reply_until: Option<Ms>,
     registered: bool,
     online: bool,
+    last_via: Option<Via>,
 }
 
 impl CorsairVoidEngine {
@@ -138,6 +139,7 @@ impl CorsairVoidEngine {
             reply_until: None,
             registered: false,
             online: false,
+            last_via: None,
         })
     }
 
@@ -162,12 +164,8 @@ impl CorsairVoidEngine {
         let &[0x64, _, cap_and_mic, conn, status, ..] = bytes else {
             return Vec::new();
         };
-        let source = if self.reply_until.take().is_some_and(|until| now <= until) {
-            Source::Query
-        } else {
-            Source::Push
-        };
         if status == 0 || matches!(conn, 49 | 51 | 52) {
+            self.reply_until = None;
             let was_online = self.online;
             self.online = false;
             if self.registered && was_online {
@@ -193,13 +191,21 @@ impl CorsairVoidEngine {
             }
             _ => return Vec::new(),
         };
+        let source = if self.reply_until.take().is_some_and(|until| now <= until) {
+            Source::Query
+        } else {
+            Source::Push
+        };
+        let via = if conn == 16 { Via::Usb } else { Via::Receiver };
         self.online = true;
         let registering = !self.registered;
+        let emit_via = registering || self.last_via != Some(via);
+        self.last_via = Some(via);
         let update = DeviceUpdate {
             key: self.key.clone(),
             name: None,
             kind: registering.then_some(DeviceKind::Headset),
-            via: registering.then_some(if conn == 16 { Via::Usb } else { Via::Receiver }),
+            via: emit_via.then_some(via),
             level,
             millivolts: None,
             charge: Some(charge),
