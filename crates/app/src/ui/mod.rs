@@ -1084,18 +1084,21 @@ fn ui_busy() -> bool {
 }
 
 fn post(msg: u32) {
-    post_with(msg, 0);
+    let _ = post_with(msg, 0);
+}
+
+fn try_post(msg: u32) -> bool {
+    post_with(msg, 0)
 }
 
 fn host() -> HWND {
     HWND(HOST.load(Ordering::Relaxed) as *mut c_void)
 }
 
-fn post_with(msg: u32, wparam: usize) {
+fn post_with(msg: u32, wparam: usize) -> bool {
     let host = host();
-    if !host.is_invalid() {
-        let _ = unsafe { PostMessageW(Some(host), msg, WPARAM(wparam), LPARAM(0)) };
-    }
+    !host.is_invalid()
+        && unsafe { PostMessageW(Some(host), msg, WPARAM(wparam), LPARAM(0)) }.is_ok()
 }
 
 fn schedule_layout() {
@@ -1107,8 +1110,18 @@ fn schedule_hover() {
 }
 
 fn post_once(pending: &'static LocalKey<Cell<bool>>, msg: u32) {
-    if !pending.replace(true) {
-        post(msg);
+    if !pending.replace(true) && !try_post(msg) {
+        pending.set(false);
+    }
+}
+
+fn clear_pending(msg: u32) {
+    match msg {
+        WM_APP_LAYOUT => LAYOUT_PENDING.set(false),
+        WM_APP_ENVIRONMENT => ENV_PENDING.set(false),
+        WM_APP_HOVER => HOVER_PENDING.set(false),
+        WM_APP_TIPS => TIPS_PENDING.set(false),
+        _ => {}
     }
 }
 
@@ -1266,16 +1279,12 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         | WM_APP_NOTIFY_DONE
         | WM_APP_RESUMED..=WM_APP_TIPS => {
             if ui_busy() {
-                let _ = unsafe { PostMessageW(Some(hwnd), msg, wp, lp) };
+                if unsafe { PostMessageW(Some(hwnd), msg, wp, lp) }.is_err() {
+                    clear_pending(msg);
+                }
                 return LRESULT(0);
             }
-            match msg {
-                WM_APP_LAYOUT => LAYOUT_PENDING.set(false),
-                WM_APP_ENVIRONMENT => ENV_PENDING.set(false),
-                WM_APP_HOVER => HOVER_PENDING.set(false),
-                WM_APP_TIPS => TIPS_PENDING.set(false),
-                _ => {}
-            }
+            clear_pending(msg);
             with_ui(|ui| ui.handle(msg, wp));
         }
 
