@@ -1,0 +1,83 @@
+[[device]]
+name = "VGN S87 Wireless Keyboard"
+vid = 0x373B
+pids = [0x1028, 0x1029]
+kind = "keyboard"
+engine = "evision1a"
+status = "source-verified"
+source = "VGN HUB weisheng getElectricQuantity and VGNKeyboardBattery README.md:54-106: 64-byte report 04 cmd 1A on FF1C:0092"
+send = { usage_page = 0xFF1C, usage = 0x0092, input_len = 64, output_len = 64 }
+evision = "vgn"
+quirks = { query_wakes = true }
+
+[[device]]
+name = "ATK Z87 Wireless Keyboard"
+vid = 0x373B
+pids = [0x1012, 0x1013]
+kind = "keyboard"
+engine = "evision1a"
+status = "source-verified"
+source = "ATK HUB 3.2.33 demoMode.store and HaloBattery providers/atk_keyboard.py:1-47: 64-byte report 04 cmd 1A on FF1C:0092"
+send = { usage_page = 0xFF1C, usage = 0x0092, input_len = 64, output_len = 64 }
+evision = "atk"
+quirks = { query_wakes = true }
+
+[[device]]
+name = "ATK V75X Wireless Keyboard"
+vid = 0x320F
+pids = [0x5088, 0x5055]
+kind = "keyboard"
+engine = "evision1a"
+status = "source-verified"
+source = "HaloBattery providers/atk_keyboard.py:1-47 and docs/protocols.md:401-416; BatteryMonitor README.md:26: 64-byte report 04 cmd 1A on FF1C:0092"
+send = { usage_page = 0xFF1C, usage = 0x0092, input_len = 64, output_len = 64, product = "V75X" }
+evision = "atk"
+quirks = { query_wakes = true }
+
+[[device]]
+name = "VGN V98Pro Wireless Keyboard"
+vid = 0x320F
+pids = [0x5088, 0x5055]
+kind = "keyboard"
+engine = "evision1a"
+status = "source-verified"
+source = "VGNKeyboardBattery README.md:54-106 and keyboard-battery README.md:14-39: 64-byte report 04 cmd 1A on FF1C:0092"
+send = { usage_page = 0xFF1C, usage = 0x0092, input_len = 64, output_len = 64, product = "V98" }
+evision = "vgn"
+quirks = { query_wakes = true }
+
+[[device]]
+name = "VGN S99 Wireless Keyboard"
+vid = 0x320F
+pids = [0x5088, 0x5055]
+kind = "keyboard"
+engine = "evision1a"
+status = "source-verified"
+source = "mouse_tool PR #5 README.md:111 and myfinder-device-battery engine/upstream-protocols.md:1888-1892: 64-byte report 04 cmd 1A on FF1C:0092"
+send = { usage_page = 0xFF1C, usage = 0x0092, input_len = 64, output_len = 64, product = "S99" }
+evision = "vgn"
+quirks = { query_wakes = true }
+
+[[device]]
+name = "VGN N75 Pro Wireless Keyboard"
+vid = 0x320F
+pids = [0x5088, 0x5055]
+kind = "keyboard"
+engine = "evision1a"
+status = "source-verified"
+source = "VGN HUB weisheng deviceList and myfinder-device-battery engine/upstream-protocols.md:1888-1892: 64-byte report 04 cmd 1A on FF1C:0092"
+send = { usage_page = 0xFF1C, usage = 0x0092, input_len = 64, output_len = 64, product = "N75" }
+evision = "vgn"
+quirks = { query_wakes = true }
+
+[[device]]
+name = "VXE75 Wireless Keyboard"
+vid = 0x320F
+pids = [0x5088, 0x5055]
+kind = "keyboard"
+engine = "evision1a"
+status = "source-verified"
+source = "VGN HUB weisheng deviceList and myfinder-device-battery engine/upstream-protocols.md:1888-1892: 64-byte report 04 cmd 1A on FF1C:0092"
+send = { usage_page = 0xFF1C, usage = 0x0092, input_len = 64, output_len = 64, product = "VXE75" }
+evision = "vgn"
+quirks = { query_wakes = true }

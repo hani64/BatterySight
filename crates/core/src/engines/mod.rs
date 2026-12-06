@@ -1,5 +1,6 @@
 mod compx17;
 mod corsair_void;
+mod evision1a;
 pub mod hidpp;
 mod hyperx;
 pub mod rapoo;
@@ -14,6 +15,7 @@ use crate::model::DeviceKey;
 
 use compx17::Compx17Engine;
 use corsair_void::CorsairVoidEngine;
+use evision1a::Evision1aEngine;
 use hidpp::HidppEngine;
 use hyperx::HyperxEngine;
 use rapoo::RapooEngine;
@@ -65,6 +67,10 @@ enum Roles {
         collection: CollectionId,
         report_id: Option<u8>,
     },
+    Evision1a {
+        command: CollectionId,
+        report_id: u8,
+    },
 }
 
 impl Selection {
@@ -77,7 +83,8 @@ impl Selection {
             } => id == *command || Some(id) == *events,
             Roles::Hyperx { command, .. }
             | Roles::CorsairVoid { command, .. }
-            | Roles::Compx17 { command, .. } => id == *command,
+            | Roles::Compx17 { command, .. }
+            | Roles::Evision1a { command, .. } => id == *command,
             Roles::SonyHeadset { collection, .. } => id == *collection,
             Roles::Sonix { events, .. } => Some(id) == *events,
         }
@@ -101,6 +108,7 @@ impl Selection {
             Roles::CorsairVoid { .. } => EngineKind::CorsairVoid,
             Roles::Compx17 { .. } => EngineKind::Compx17,
             Roles::SonyHeadset { .. } => EngineKind::SonyHeadset,
+            Roles::Evision1a { .. } => EngineKind::Evision1a,
         }
     }
 
@@ -114,7 +122,8 @@ impl Selection {
             | Roles::Steelseries { report_id, .. }
             | Roles::Hyperx { report_id, .. }
             | Roles::CorsairVoid { report_id, .. }
-            | Roles::Compx17 { report_id, .. } => Some(report_id),
+            | Roles::Compx17 { report_id, .. }
+            | Roles::Evision1a { report_id, .. } => Some(report_id),
             Roles::Sonix { .. } => Some(sonix::FEATURE_ID),
             Roles::SonyHeadset { report_id, .. } => report_id,
             Roles::Rapoo { .. } => None,
@@ -133,6 +142,7 @@ impl Selection {
                 collection,
                 report_id: Some(_),
             } if id == collection => Some(sony::COMMAND_ROLE),
+            Roles::Evision1a { command, .. } if id == command => Some(evision1a::COMMAND_ROLE),
             _ => None,
         }
     }
@@ -150,7 +160,8 @@ impl Selection {
                 Roles::Steelseries { command, .. }
                 | Roles::Hyperx { command, .. }
                 | Roles::CorsairVoid { command, .. }
-                | Roles::Compx17 { command, .. } => {
+                | Roles::Compx17 { command, .. }
+                | Roles::Evision1a { command, .. } => {
                     group.collections.iter().any(|c| c.id == *command)
                 }
                 Roles::SonyHeadset { collection, .. } => {
@@ -237,6 +248,16 @@ impl Selection {
                 let collection = group.collections.iter().find(|c| c.id == collection)?;
                 Some(Box::new(SonyHeadsetEngine::from_selection(
                     group.id, collection, entry,
+                )?))
+            }
+            Roles::Evision1a { command, .. } => {
+                if group.id != self.group {
+                    return None;
+                }
+                let entry = catalog.devices().get(self.direct?)?;
+                let command = group.collections.iter().find(|c| c.id == command)?;
+                Some(Box::new(Evision1aEngine::from_selection(
+                    group.id, command, entry,
                 )?))
             }
         }
@@ -437,6 +458,19 @@ fn match_roles(
             Match::Denied => Match::Denied,
         };
     }
+    if let Some((index, entry)) = direct
+        && entry.engine == EngineKind::Evision1a
+    {
+        return match Evision1aEngine::match_collection(group, entry, product) {
+            Match::Unique((command, report_id)) => Match::Unique(Selection {
+                group: group.id,
+                direct: Some(index),
+                roles: Roles::Evision1a { command, report_id },
+            }),
+            Match::Absent => Match::Absent,
+            Match::Denied => Match::Denied,
+        };
+    }
 
     let receive = direct.and_then(|(_, entry)| entry.receive.as_ref());
     let send = direct.and_then(|(_, entry)| entry.send.as_ref());
@@ -518,6 +552,7 @@ pub fn shared_key(key: &DeviceKey) -> bool {
         || CorsairVoidEngine::is_fallback_key(key)
         || Compx17Engine::is_fallback_key(key)
         || SonyHeadsetEngine::is_fallback_key(key)
+        || Evision1aEngine::is_fallback_key(key)
 }
 
 #[cfg(test)]
@@ -975,6 +1010,45 @@ source = "Linux hid-logitech-hidpp"
                 "byte {index}"
             );
             get_batt[index] ^= 1;
+        }
+    }
+
+    #[test]
+    fn evision1a_allowlist_is_exact_1a_query_only() {
+        use crate::engine::write_allowed;
+        use crate::hid::ReportKind;
+        use crate::scheduler::GrantId;
+
+        let catalog = Catalog::builtin();
+        for (pid, expected_prefix) in [
+            (0x1028u16, [0x04u8, 0x00, 0x00, 0x1A, 0x06]),
+            (0x1012u16, [0x04u8, 0x01, 0x00, 0x1A, 0x00]),
+        ] {
+            let mut g = group(0x373B, 0xFF1C, 0x0092, 64);
+            g.collections[0].pid = pid;
+            g.collections[0].input_len = 64;
+            g.collections[0].output_len = 64;
+            let id = g.collections[0].id;
+            let sel = select(&g, &catalog).expect("evision collection");
+            let engine = sel.engine(&g, &catalog).unwrap();
+            let role = sel.send_role(id).unwrap();
+            let allowed = |role, kind, bytes: &[u8]| {
+                write_allowed(&*engine, role, kind, bytes, GrantId(1)).is_some()
+            };
+
+            assert_eq!(engine.allowed_writes().len(), 1);
+            let mut req = [0u8; 64];
+            req[..5].copy_from_slice(&expected_prefix);
+            assert!(allowed(role, ReportKind::Output, &req));
+            assert!(!allowed(CollectionRole(2), ReportKind::Output, &req));
+            assert!(!allowed(role, ReportKind::SetFeature, &req));
+            assert!(!allowed(role, ReportKind::GetFeature, &req));
+            assert!(!allowed(role, ReportKind::Output, &req[..63]));
+            for cmd in [0x01u8, 0x02, 0x06, 0x0B, 0x0D] {
+                let mut bad = req;
+                bad[3] = cmd;
+                assert!(!allowed(role, ReportKind::Output, &bad));
+            }
         }
     }
 }

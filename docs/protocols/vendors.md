@@ -90,6 +90,14 @@
 - **PULSE 3D (`sony = "pulse3d"`, `054C:0D5E`)**: Strictly passive (`receive` only on interface 3 `FF01:0020`, `allowed_writes() = &[]`). Parses 8-byte `0xB0` input reports: `[4] & 0x08` is connected/offline; `[3]` is `0..=100` (steps of 10) while discharging or `0x80` while charging (omitting level while charging so the last known level is preserved).
 - **INZONE H5 (`054C:0EBF`, interface 0 `FF04:0002`) and INZONE H9 II (`054C:0FA8`, interface 5 `FF04:0001`) (`sony = "inzone"`)**: Uses Sony's 64-byte report-`0x02` vendor HCI-over-HID framing. Strictly allowlists one exact 64-byte read-only `EID_BATTERY_INFO` (`0x04`) `ETYPE_GET` (`0x01`) frame with fixed `TID = 2` (avoiding `TID = 1` used by unsolicited `ETYPE_NTFY_ACTIVE` pushes; never sends `ETYPE_SET` or settings writes). Validates HCI header, Sony key ID (`0xC396`), destination (`ADDR_PC`), and trailing byte checksum before decoding battery (`0x04`, `0xFF` = offline) and 2.4 GHz link (`0x01`) events.
 
+## Evision `1A` Wireless Keyboards
+
+`crates/core/src/engines/evision1a.rs` implements `Evision1aEngine` (`engine = "evision1a"`) for Evision/Weisheng wireless keyboards on vendor collection `FF1C:0092` (64-byte input/output report ID `0x04`).
+
+- Strictly allowlists a single exact 64-byte `ReportKind::Output` frame per catalog form: VGN (`04 00 00 1A 06 ...`) or ATK (`04 01 00 1A 00 ...`). Never sends `0x01`/`0x02` configure, `0x06` config write, `0x0B` color write, or `0x0D` factory reset.
+- Rejects exact echoes of the outgoing request and mismatched `[1..=2]` headers; treats `bytes[3] == 0xFF` as `Presence::Asleep`, and parses `bytes[3] == 0x1A` (`bytes[5..=6] == [0, 0]`, `bytes[8]` 0–100%, `bytes[9]` 0 discharging / 1–2 charging or full).
+- Declares `query_wakes = true` and a 5-minute minimum query gap (`MIN_QUERY_GAP_MS = 300_000`) so idle keyboards are never woken. Shared `320F:5088`/`5055` entries are gated by product-name substring selectors.
+
 ## System Path Parsing
 
 `crates/win/src/system/mod.rs` classifies HID device paths purely from Configuration Manager path strings without opening any device:
