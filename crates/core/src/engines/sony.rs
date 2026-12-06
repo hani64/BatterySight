@@ -330,10 +330,14 @@ impl SonyHeadsetEngine {
             }
             INZONE_EID_LINK if !payload.is_empty() => match payload[0] {
                 0 => self.emit_offline(),
-                1 if !self.registered => vec![Action::Connected(self.group_key.clone())],
                 1 if !self.online => {
                     self.online = true;
-                    vec![Action::Connected(self.key.clone())]
+                    let target = if self.registered {
+                        self.key.clone()
+                    } else {
+                        self.group_key.clone()
+                    };
+                    vec![Action::Connected(target)]
                 }
                 _ => Vec::new(),
             },

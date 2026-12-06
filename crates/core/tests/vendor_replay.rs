@@ -3315,6 +3315,17 @@ fn sony_inzone_h5_and_h9_ii_query_push_and_link_events() {
             set_id: None,
         }]
     );
+    assert!(
+        hub.handle(
+            HubInput::Report {
+                collection: RX,
+                origin: ReportOrigin::Input,
+                bytes: sony_inzone_event(0x01, 0xA0, 1, &[1]),
+            },
+            5_005,
+        )
+        .is_empty()
+    );
     assert_eq!(
         hub.handle(
             HubInput::Report {
