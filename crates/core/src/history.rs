@@ -342,7 +342,7 @@ pub fn time_left(samples: &[Sample], now_unix_ms: u64) -> Option<Duration> {
 }
 
 pub fn provisional(samples: &[Sample], i: usize) -> bool {
-    let woke = |i: usize| {
+    let push_after_gap = |i: usize| {
         let s = &samples[i];
         s.presence == Presence::Online
             && s.source == Source::Push
@@ -351,7 +351,7 @@ pub fn provisional(samples: &[Sample], i: usize) -> bool {
             && i.checked_sub(1)
                 .is_none_or(|p| samples[p].presence != Presence::Online)
     };
-    if !woke(i) {
+    if !push_after_gap(i) || i.checked_sub(1).is_some_and(|p| samples[p].is_break()) {
         return false;
     }
     let at = samples[i].at_unix_ms;
@@ -360,7 +360,7 @@ pub fn provisional(samples: &[Sample], i: usize) -> bool {
         .enumerate()
         .skip(i + 1)
         .take_while(|(_, s)| s.at_unix_ms.abs_diff(at) <= PROVISIONAL_MS)
-        .any(|(j, s)| s.presence == Presence::Online && s.level.is_some() && !woke(j))
+        .any(|(j, s)| s.presence == Presence::Online && s.level.is_some() && !push_after_gap(j))
 }
 
 pub fn time_left_text(left: Option<Duration>) -> String {
@@ -949,5 +949,39 @@ mod tests {
         };
         assert!(provisional(&wake_then_use(10 * MIN), 1));
         assert!(!provisional(&wake_then_use(10 * MIN + 1), 1));
+    }
+
+    #[test]
+    fn session_break_before_voltage_push_is_not_provisional() {
+        let s = vec![
+            sample(T0, 80),
+            Sample::session_break(DeviceKey("logi:4082:1".into()), T0 + 30 * MIN),
+            Sample {
+                millivolts: Some(3_850),
+                source: Source::Push,
+                ..sample(T0 + 31 * MIN, 79)
+            },
+            sample(T0 + 32 * MIN, 79),
+        ];
+        assert!(!provisional(&s, 2));
+
+        let wake_before_break = vec![
+            Sample {
+                presence: Presence::Asleep,
+                ..sample(T0, 61)
+            },
+            Sample {
+                millivolts: Some(3_805),
+                source: Source::Push,
+                ..sample(T0 + MIN, 64)
+            },
+            Sample::session_break(DeviceKey("logi:4082:1".into()), T0 + 2 * MIN),
+            Sample {
+                millivolts: Some(3_790),
+                source: Source::Push,
+                ..sample(T0 + 3 * MIN, 62)
+            },
+        ];
+        assert!(!provisional(&wake_before_break, 1));
     }
 }

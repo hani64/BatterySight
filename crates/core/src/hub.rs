@@ -316,10 +316,11 @@ impl Hub {
         if let Some(device) = self.system.get_mut(&update.key) {
             let returning = device.expires_at.take().is_some();
             let state = &mut device.state;
-            let sample_changed = update.level.is_some_and(|level| Some(level) != state.level)
-                || update
-                    .millivolts
-                    .is_some_and(|mv| Some(mv) != state.millivolts)
+            let sample_changed = update.level.is_some_and(|level| {
+                Some(level) != state.level || update.millivolts != state.millivolts
+            }) || update
+                .millivolts
+                .is_some_and(|mv| Some(mv) != state.millivolts)
                 || update.charge.is_some_and(|charge| charge != state.charge);
             let presence = update.presence.unwrap_or(if returning {
                 Presence::Online
@@ -3618,5 +3619,35 @@ quirks = { query_wakes = true }
 
         let keys: Vec<DeviceKey> = hub.snapshot().into_iter().map(|s| s.key).collect();
         assert_eq!(keys, std::slice::from_ref(&k));
+    }
+
+    #[test]
+    fn system_level_update_without_millivolts_clears_stale_voltage() {
+        let mut hub = Hub::new(Catalog::builtin(), Policy::default());
+        let key = dev("bt:0123456789ABCDEF0123456789ABCDEF");
+        let obs = |mv: Option<u16>| {
+            HubInput::System(SystemObservation {
+                update: DeviceUpdate {
+                    key: key.clone(),
+                    name: Some("Headset".into()),
+                    kind: Some(DeviceKind::Headset),
+                    via: Some(Via::Bluetooth),
+                    level: Some(Level::Percent(70)),
+                    millivolts: mv,
+                    charge: Some(Charge::Discharging),
+                    presence: Some(Presence::Online),
+                    source: Source::Os,
+                },
+                verification: Verification::HardwareTested,
+                reports_changes: true,
+            })
+        };
+        hub.handle(obs(Some(3_900)), 10);
+        assert_eq!(state(&hub, &key).unwrap().millivolts, Some(3_900));
+        hub.handle(obs(None), 20);
+        let updated = state(&hub, &key).unwrap();
+        assert_eq!(updated.level, Some(Level::Percent(70)));
+        assert_eq!(updated.millivolts, None);
+        assert_eq!(updated.updated_ms, 20);
     }
 }
