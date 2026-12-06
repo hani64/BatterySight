@@ -98,6 +98,15 @@
 - Rejects exact echoes of the outgoing request and mismatched `[1..=2]` headers; treats `bytes[3] == 0xFF` as `Presence::Asleep`, and parses `bytes[3] == 0x1A` (`bytes[5..=6] == [0, 0]`, `bytes[8]` 0–100%, `bytes[9]` 0 discharging / 1–2 charging or full).
 - Declares `query_wakes = true` and a 5-minute minimum query gap (`MIN_QUERY_GAP_MS = 300_000`) so idle keyboards are never woken. Shared `320F:5088`/`5055` entries are gated by product-name substring selectors.
 
+## SteelSeries Wireless Mice
+
+`crates/core/src/engines/steelseries_mouse.rs` implements `SteelseriesMouseEngine` (`engine = "steelseries-mouse"`) for SteelSeries Aerox 3/5/9 Wireless, Aerox 3 Wireless Gen 2, and Prime / Prime Mini Wireless mice on vendor collection `FFC0:0001` interface 3 (65-byte unnumbered output report including leading report ID `0x00`).
+
+- Strictly allowlists a single exact 65-byte `ReportKind::Output` frame per catalog mode: `00 D2` for wireless receivers (`StepsReceiver`, `Gen2Receiver`) and `00 92` for USB cables (`StepsCable`, `Gen2Cable`). Never sends save (`11`/`51`), sleep/dim timers (`29`/`69`), High-Efficiency (`28`/`68`), lighting (`61`–`67`), pairing (`3B`/`01`), or feature reports.
+- `40 FF` marks a registered receiver mouse `Presence::Asleep` without retrying (`query_wakes = true`, 5-minute `MIN_QUERY_GAP_MS`).
+- Step models (`StepsReceiver`, `StepsCable`) decode `D2`/`92` replies where bit 7 is charging and bits `0..=6` must be in `1..=21` (`(step - 1) * 5%`), rejecting `0` (−5% bug), `> 21` (630% bug), and `0xFF` NACKs. Gen 2 (`Gen2Receiver`, `Gen2Cable`) decodes `<status 0..=2> <percent 0..=100> 00` and rejects `0xFF` unmeasured frames.
+- On Aerox 3 Wireless receivers exposing interface 4 `FFC1:0001`, passively receives `BC 01`/`BC 00` wake/sleep notifications and `12 <b>` battery pushes.
+
 ## System Path Parsing
 
 `crates/win/src/system/mod.rs` classifies HID device paths purely from Configuration Manager path strings without opening any device:

@@ -19,6 +19,17 @@ pub enum EngineKind {
     #[serde(rename = "sony-headset")]
     SonyHeadset,
     Evision1a,
+    #[serde(rename = "steelseries-mouse")]
+    SteelseriesMouse,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SteelseriesMouseReport {
+    StepsReceiver,
+    StepsCable,
+    Gen2Receiver,
+    Gen2Cable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -155,6 +166,7 @@ pub struct DeviceEntry {
     pub compx17: Option<Compx17Config>,
     pub sony: Option<SonyHeadsetReport>,
     pub evision: Option<EvisionForm>,
+    pub steelseries_mouse: Option<SteelseriesMouseReport>,
     pub quirks: Quirks,
 }
 
@@ -227,6 +239,7 @@ struct RawDevice {
     compx17: Option<Compx17Config>,
     sony: Option<SonyHeadsetReport>,
     evision: Option<EvisionForm>,
+    steelseries_mouse: Option<SteelseriesMouseReport>,
     #[serde(default)]
     quirks: Quirks,
 }
@@ -250,6 +263,7 @@ const BUILTIN_FILES: &[&str] = &[
     include_str!("../catalog/compx.toml"),
     include_str!("../catalog/sony.toml"),
     include_str!("../catalog/evision.toml"),
+    include_str!("../catalog/steelseries_mice.toml"),
 ];
 
 impl Catalog {
@@ -305,6 +319,7 @@ impl Catalog {
                     compx17: d.compx17,
                     sony: d.sony,
                     evision: d.evision,
+                    steelseries_mouse: d.steelseries_mouse,
                     quirks: d.quirks,
                 })
             })
