@@ -56,7 +56,7 @@
 - **Win10 task buttons**: narrows primary `ReBarWindow32` (`narrow_task_buttons`) on a dedicated windowless `narrower_thread` using `SWP_ASYNCWINDOWPOS` when placed on the right so Explorer never waits on the UI thread, and posts `WM_SIZE` to restore full width when hiding, switching to left placement, or exiting.
 - **Event-driven hooks**: installs out-of-context WinEvent hooks (`SetWinEventHook`) strictly on the taskbar threads (`is_layout_trigger`) to re-layout and raise covered widgets without polling.
 - **Win11 XAML UIA thread (`uia_thread`)**: runs in an MTA thread with no windows, finding secondary clocks, `WidgetsButton`, and the leftmost centered taskbar button (`StartButton`, `SearchButton`, `TaskViewButton`, `Appid:*` -> `Parts::center_left`) in a single `FindAll` pass; retries missing secondary clocks every 500 ms up to 10 s and polls `WidgetsButton` every 5 s whenever it sits beside the tray or `WidgetSide::Left` is selected (`polls_widgets`, keeping polling active during right-side fallback on left-aligned taskbars).
-- **Monitor selection (`select`)**: falls back to all taskbars temporarily when a chosen monitor is disconnected or its secondary clock has not arrived from UIA yet, then narrows once the anchor arrives.
+- **Monitor selection (`select`)**: falls back to all taskbars temporarily when a chosen monitor is disconnected, its secondary clock has not arrived from UIA yet, or left placement cannot fit on an unanchored secondary XAML taskbar, then narrows once a valid placement is available.
 
 ## Hover Card
 

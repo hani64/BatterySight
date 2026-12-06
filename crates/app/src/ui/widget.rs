@@ -178,13 +178,49 @@ impl Widgets {
     fn arrange(&mut self, views: &[DeviceView], light: bool) -> Result<(), CreateFailed> {
         self.hook_taskbars();
         let parts = &self.parts;
+        let widgets = &self.widgets;
         let side = self.side;
+        let offset = self.offset;
         let bars = select(&taskbars(), &self.monitors, monitor_device, |bar| {
             let bar_rect = window_rect(bar);
-            anchor_x(bar, parts, bar_rect).is_some()
-                || (side == WidgetSide::Left
-                    && is_xaml(bar)
-                    && center_left_x(bar, parts, bar_rect).is_some())
+            if anchor_x(bar, parts, bar_rect).is_some() {
+                return true;
+            }
+            if side != WidgetSide::Left || !is_xaml(bar) {
+                return false;
+            }
+            let Some(center_left) = center_left_x(bar, parts, bar_rect) else {
+                return false;
+            };
+            let dpi = unsafe { GetDpiForWindow(bar) }.max(96);
+            let height = client_rect(bar).bottom;
+            let strip_width = widgets
+                .iter()
+                .find(|w| w.bar == bar)
+                .and_then(|w| {
+                    w.painted
+                        .filter(|p| p.dpi == dpi && p.height == height && p.light == light)
+                })
+                .map(|p| p.size.cx)
+                .or_else(|| {
+                    render::widget_strip(views, dpi, height, light).map(|(p, _)| p.size().cx)
+                });
+            let Some(strip_width) = strip_width else {
+                return false;
+            };
+            let obs = obstacles(bar, parts, bar_rect);
+            let placement = PlacementInput {
+                bar_rect,
+                strip_width,
+                gap: 4 * dpi as i32 / 96,
+                side,
+                offset_px: i32::from(offset) * dpi as i32 / 96,
+                right_anchor: None,
+                obstacles: &obs,
+                center_left: Some(center_left),
+                is_xaml: true,
+            };
+            place_widget(&placement).is_some()
         });
         self.widgets.retain_mut(|w| {
             let alive =
@@ -1648,6 +1684,45 @@ mod tests {
         assert_eq!(
             select(&bars, &MonitorChoice::Main, device, |bar| bar != 1),
             bars
+        );
+    }
+
+    #[test]
+    fn left_choice_falls_back_when_named_secondary_lacks_room() {
+        let bars = [(1, true), (2, false)];
+        let device = |bar: i32| format!(r"\\.\DISPLAY{bar}");
+        let display2 = MonitorChoice::Named(r"\\.\DISPLAY2".into());
+        let bar_rect = RECT {
+            left: 0,
+            top: 1392,
+            right: 1920,
+            bottom: 1440,
+        };
+        let can_place = |bar: i32, center_left: i32| {
+            if bar == 1 {
+                return true;
+            }
+            let input = PlacementInput {
+                bar_rect,
+                strip_width: 102,
+                gap: 4,
+                side: WidgetSide::Left,
+                offset_px: 0,
+                right_anchor: None,
+                obstacles: &[(12, 152)],
+                center_left: Some(center_left),
+                is_xaml: true,
+            };
+            place_widget(&input).is_some()
+        };
+
+        assert_eq!(
+            select(&bars, &display2, device, |bar| can_place(bar, 200)),
+            bars
+        );
+        assert_eq!(
+            select(&bars, &display2, device, |bar| can_place(bar, 400)),
+            [(2, false)]
         );
     }
 }
