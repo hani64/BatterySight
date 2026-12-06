@@ -1631,6 +1631,12 @@ fn hyperx_ngenuity3_cloud_iii_s_replay_and_pushes() {
         hyperx_input(&mut hub, 42, 64, &[0x0D, 0x02, 0x03, 0x00, 0x0C, 0x00], &[]);
         assert_eq!(hub.snapshot()[0].presence, Presence::Offline);
 
+        hyperx_input(&mut hub, 43, 64, &[0x0D, 0x02, 0x03, 0x00, 0x0C, 0x01], &[]);
+        assert_eq!(hub.snapshot()[0].presence, Presence::Online);
+
+        hyperx_input(&mut hub, 44, 64, &[0x0D, 0x02, 0x03, 0x00, 0x0C, 0x00], &[]);
+        assert_eq!(hub.snapshot()[0].presence, Presence::Offline);
+
         hyperx_sent(
             hub.handle(HubInput::RefreshNow, 10_000),
             64,
