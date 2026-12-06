@@ -3194,6 +3194,42 @@ fn sony_inzone_h5_and_h9_ii_query_push_and_link_events() {
         assert_eq!(state.source, Source::Query);
 
         assert_eq!(
+            hub.handle(HubInput::RefreshNow, 7_500),
+            [HubOutput::Send {
+                collection: RX,
+                kind: ReportKind::Output,
+                bytes: expected_req.clone(),
+                deadline: None,
+                set_id: None,
+            }]
+        );
+        assert_eq!(
+            hub.handle(
+                HubInput::Report {
+                    collection: RX,
+                    origin: ReportOrigin::Input,
+                    bytes: sony_inzone_event(0x04, 0x10, 2, &[0, 0xFF]),
+                },
+                7_510,
+            ),
+            [HubOutput::StateChanged]
+        );
+        assert_eq!(hub.snapshot()[0].presence, Presence::Offline);
+        assert_eq!(
+            hub.handle(
+                HubInput::Report {
+                    collection: RX,
+                    origin: ReportOrigin::Input,
+                    bytes: sony_inzone_event(0x04, 0x10, 2, &[0, 82]),
+                },
+                7_520,
+            ),
+            [HubOutput::StateChanged]
+        );
+        assert_eq!(hub.snapshot()[0].presence, Presence::Online);
+        assert_eq!(hub.snapshot()[0].source, Source::Push);
+
+        assert_eq!(
             hub.handle(
                 HubInput::Report {
                     collection: RX,
