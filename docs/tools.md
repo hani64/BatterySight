@@ -37,7 +37,7 @@
     1. Zero comments in all Rust files (`crates/**/*.rs`, including `//`, `///`, `//!`, `/* ... */`, and `#[doc = ...]` / `#![doc = ...]`).
     2. Zero `#` comments in catalog files (`crates/core/catalog/*.toml`).
     3. Zero comments (and no standalone docstring comments) in repository Python scripts (`assets/**/*.py`, `.github/scripts/*.py`) and `crates/app/batterysight.rc`.
-    4. All inline and reference-style relative Markdown links (including `/`-prefixed repository-root paths and optional titles) and `#heading` anchors across `README.md`, `AGENTS.md`, `CONTRIBUTING.md`, `SECURITY.md`, and `docs/**/*.md` stay within the repository checkout and resolve to existing files and headings.
+    4. Relative inline Markdown links (including nested brackets and optional titles) and single-line reference link definitions (excluding footnote definitions and code blocks/spans, including `/`-prefixed repository-root paths) and `#heading` anchors across `README.md`, `AGENTS.md`, `CONTRIBUTING.md`, `SECURITY.md`, and `docs/**/*.md` stay within the repository checkout and resolve to existing files and headings.
     5. `docs/README.md` links every `.md` file in `docs/`.
     6. Every `.rs` file under `crates/` is referenced in `docs/`.
     7. Every `.rs` file containing `unsafe` is documented in [`docs/safety.md`](safety.md).

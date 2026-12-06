@@ -230,6 +230,46 @@ def parse_link_destination(raw: str) -> str:
     return text.split(None, 1)[0]
 
 
+def extract_inline_links(line: str) -> list[str]:
+    out: list[str] = []
+    i = 0
+    n = len(line)
+    while i < n:
+        if line[i] == "`":
+            ticks = 1
+            while i + ticks < n and line[i + ticks] == "`":
+                ticks += 1
+            close = line.find("`" * ticks, i + ticks)
+            if close == -1:
+                break
+            i = close + ticks
+            continue
+        if line[i] == "\\":
+            i += 2
+            continue
+        if line[i] == "]":
+            if i + 1 < n and line[i + 1] == "(":
+                j = i + 2
+                depth = 1
+                while j < n and depth > 0:
+                    if line[j] == "\\":
+                        j += 2
+                        continue
+                    if line[j] == "(":
+                        depth += 1
+                    elif line[j] == ")":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                    j += 1
+                if depth == 0:
+                    out.append(line[i + 2 : j])
+                    i = j + 1
+                    continue
+        i += 1
+    return out
+
+
 def markdown_anchors(text: str) -> set[str]:
     anchors: set[str] = set()
     counts: dict[str, int] = {}
@@ -315,8 +355,7 @@ def main() -> int:
     }
 
     root_resolved = ROOT.resolve()
-    link_re = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
-    ref_def_re = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*(.+?)\s*$")
+    ref_def_re = re.compile(r"^\s{0,3}\[(?!\^)[^\]]+\]:\s*(.+?)\s*$")
 
     def check_target(md_path: Path, rel: str, lineno: int, raw_target: str) -> None:
         target = parse_link_destination(raw_target)
@@ -356,8 +395,8 @@ def main() -> int:
             if ref_match:
                 check_target(md_path, rel, lineno, ref_match.group(1))
                 continue
-            for match in link_re.finditer(line):
-                check_target(md_path, rel, lineno, match.group(1))
+            for raw_target in extract_inline_links(line):
+                check_target(md_path, rel, lineno, raw_target)
 
     docs_index = docs_dir / "README.md"
     if not docs_index.exists():
