@@ -1,0 +1,21 @@
+# Receiver 046D:C547 with a HID++ 1.0 device reporting battery via register 0x0D
+# (Battery Mileage).
+#
+# Synthetic transcript built from Linux drivers/hid/hid-logitech-hidpp.c and
+# Solaar hidpp10_constants.py.
+
+out short 10 FF 81 00 00 00 00
+in  short 10 FF 81 00 00 01 00
+out short 10 FF 80 02 02 00 00
+in  short 10 FF 80 02 00 00 00
+in  short 10 01 41 04 00 00 00
+out short 10 01 00 1B 00 00 5A
+# HID++ 1.0 error 0x01 (invalid sub id) -> enable register 0x00 battery flag.
+in  short 10 01 8F 00 1B 01 00
+out short 10 01 81 00 00 00 00
+in  short 10 01 81 00 10 00 00
+# Register 0x0D reply: 75 % (0x4B), byte 2 status bits (0x00 -> discharging).
+out short 10 01 81 0D 00 00 00
+in  short 10 01 81 0D 4B 00 00
+# Register 0x0D notification: 72 % (0x48), byte 2 status 0x40 (charging).
+in  short 10 01 0D 48 00 40 00

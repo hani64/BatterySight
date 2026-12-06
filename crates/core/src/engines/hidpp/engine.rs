@@ -176,6 +176,10 @@ fn reading_update(key: DeviceKey, r: &Reading, source: Source) -> DeviceUpdate {
     }
 }
 
+fn is_receiver(pid: u16, product: &str) -> bool {
+    product.contains("Receiver") || (0xC500..=0xC5FF).contains(&pid)
+}
+
 impl HidppEngine {
     fn report_shape(c: &Collection) -> Option<(u8, u16)> {
         if c.vid != LOGITECH {
@@ -225,7 +229,7 @@ impl HidppEngine {
             product: out.product.clone(),
             report_id,
             out: out.id,
-            receiver: out.product.contains("Receiver"),
+            receiver: is_receiver(out.pid, &out.product),
             fallback_kind,
             curve,
             query_wakes: quirks.is_some_and(|q| q.query_wakes),

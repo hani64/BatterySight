@@ -80,7 +80,7 @@ Implemented in `crates/core/src/engines/hidpp/` (`mod.rs`, `frame.rs`, `discover
   - `DEVICE_TIMEOUT_MS` (`4_000` ms, matching Solaar `4 s`; idle Superlight replies observed at 443–1288 ms).
   - `ACTIVITY_GAP_MS` (`300_000` ms / 5 min) floor for `no_in_use_push` devices (headsets drop ~1% per ~8 min of use).
   - `REDISCOVERY_DELAYS_MS` (`[2_000, 10_000, 60_000]` ms) for direct groups whose discovery was cut short (e.g. a freshly plugged PRO X dongle contending with another HID++ client). A walk completing with no battery feature settles permanently (`settled`).
-- **Receiver flow**: On `Arrival`, reads/enables register `0x00` wireless notifications, writes register `0x02 = 0x02` to trigger `0x41` per paired slot, and falls back to pinging slots `1..=6` if refused or silent.
+- **Receiver flow**: `is_receiver` recognizes Logitech receivers by either a `"Receiver"` product string or a `0xC500..=0xC5FF` USB PID (handling generic `"USB Input Device"` strings). On `Arrival`, reads/enables register `0x00` wireless notifications, writes register `0x02 = 0x02` to trigger `0x41` per paired slot, and falls back to pinging slots `1..=6` if refused or silent.
   - `0x41` (`LINK_NOTIFICATION`, DJ pairing/link notification): `flags & 0x40` (`LINK_LOST`) indicates link lost (`Asleep`); bytes `5..7` carry little-endian `wpid` (`0` if absent).
   - `0x40` (`CONNECT_DISCONNECT`) with address `0x02` (`UNPAIRED`): device unpaired (`forget` / `Action::Unregister`).
   - Late replies (`abandoned_pings`, `abandoned_lookups`, cap `ABANDONED_LOOKUPS`): an answered ping or exact matching discovery lookup arriving after timeout triggers at most one rediscovery (`late_used`, re-armed by `0x41`, `forget`, or successful discovery).

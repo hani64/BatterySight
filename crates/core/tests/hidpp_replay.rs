@@ -4,7 +4,7 @@ use batterysight_core::hid::{
 };
 use batterysight_core::hub::{Hub, HubInput, HubOutput};
 use batterysight_core::model::{
-    Charge, CoarseLevel, DeviceKind, Level, Presence, Verification, Via,
+    Charge, CoarseLevel, DeviceKind, Level, Presence, Source, Verification, Via,
 };
 use batterysight_core::scheduler::Policy;
 
@@ -28,6 +28,7 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
 [[device]]
 name = "PRO X Superlight"
 vid = 0x046D
+pids = [0xC094]
 wpids = [0x4093]
 kind = "mouse"
 engine = "hidpp"
@@ -469,4 +470,286 @@ fn late_lookup_reply_is_not_taken_for_a_later_lookup() {
     let text = include_str!("fixtures/hidpp/0aba-headset-late-lookup-reply.txt");
     let hub = replay(name, text, headset());
     check(&hub, name, &pro_x_headset(51, 3762, Presence::Online));
+}
+
+#[test]
+fn receiver_1000_discovery_and_push() {
+    let name = "receiver_1000_discovery.txt";
+    let hub = replay(
+        name,
+        include_str!("fixtures/hidpp/receiver_1000_discovery.txt"),
+        receiver(),
+    );
+    check(
+        &hub,
+        name,
+        &Expect {
+            key: "logi:unit:11223344",
+            name: "USB Receiver",
+            kind: DeviceKind::Other,
+            via: Via::Receiver,
+            level: Level::Percent(60),
+            millivolts: None,
+            charge: Charge::Charging,
+            presence: Presence::Online,
+        },
+    );
+}
+
+#[test]
+fn receiver_1001_voltage_discovery() {
+    let name = "receiver_1001_discovery.txt";
+    let hub = replay(
+        name,
+        include_str!("fixtures/hidpp/receiver_1001_discovery.txt"),
+        receiver(),
+    );
+    check(
+        &hub,
+        name,
+        &Expect {
+            key: "logi:unit:55667788",
+            name: "USB Receiver",
+            kind: DeviceKind::Other,
+            via: Via::Receiver,
+            level: Level::Percent(70),
+            millivolts: Some(3922),
+            charge: Charge::Discharging,
+            presence: Presence::Online,
+        },
+    );
+}
+
+#[test]
+fn receiver_hidpp10_reg_0d_discovery_and_notification() {
+    let name = "receiver_hidpp10_0d_discovery.txt";
+    let hub = replay(
+        name,
+        include_str!("fixtures/hidpp/receiver_hidpp10_0d_discovery.txt"),
+        receiver(),
+    );
+    check(
+        &hub,
+        name,
+        &Expect {
+            key: "logi:C547:1",
+            name: "USB Receiver",
+            kind: DeviceKind::Other,
+            via: Via::Receiver,
+            level: Level::Percent(72),
+            millivolts: None,
+            charge: Charge::Charging,
+            presence: Presence::Online,
+        },
+    );
+}
+
+#[test]
+fn generic_usb_product_name_with_c5xx_pid_is_detected_as_receiver() {
+    let name = "receiver_1000_discovery.txt";
+    let generic_receiver = HidGroup {
+        id: GroupId(9),
+        collections: vec![
+            collection(SHORT, 0xFF00, 0x0001, 7, 0xC547, "USB Input Device"),
+            collection(LONG, 0xFF00, 0x0002, 20, 0xC547, "USB Input Device"),
+        ],
+    };
+    let hub = replay(
+        name,
+        include_str!("fixtures/hidpp/receiver_1000_discovery.txt"),
+        generic_receiver,
+    );
+    check(
+        &hub,
+        name,
+        &Expect {
+            key: "logi:unit:11223344",
+            name: "USB Input Device",
+            kind: DeviceKind::Other,
+            via: Via::Receiver,
+            level: Level::Percent(60),
+            millivolts: None,
+            charge: Charge::Charging,
+            presence: Presence::Online,
+        },
+    );
+}
+
+#[test]
+fn receiver_to_usb_cable_handoff_shares_one_unit_id_row() {
+    let name = "receiver_mouse_discovery.txt";
+    let mut hub = replay(
+        name,
+        include_str!("fixtures/hidpp/receiver_mouse_discovery.txt"),
+        receiver(),
+    );
+    let cable_short = CollectionId(11);
+    let cable_long = CollectionId(12);
+    let cable = HidGroup {
+        id: GroupId(10),
+        collections: vec![
+            collection(cable_short, 0xFF00, 0x0001, 7, 0xC094, "PRO X Superlight"),
+            collection(cable_long, 0xFF00, 0x0002, 20, 0xC094, "PRO X Superlight"),
+        ],
+    };
+    let mut now = 10_000;
+    let mut send = |hub: &mut Hub, input: HubInput| {
+        now += 1;
+        sends(hub.handle(input, now))
+    };
+    let pad = |len: usize, bytes: &[u8]| {
+        let mut out = bytes.to_vec();
+        out.resize(len, 0);
+        out
+    };
+    assert_eq!(
+        send(&mut hub, HubInput::GroupArrived(cable)),
+        vec![(cable_short, pad(7, &[0x10, 0xFF, 0x00, 0x1B, 0, 0, 0x5A]))]
+    );
+    for (reply, expected_out) in [
+        (
+            pad(20, &[0x11, 0xFF, 0x00, 0x1B, 0x04, 0x02, 0x5A]),
+            Some(pad(7, &[0x10, 0xFF, 0x00, 0x0B, 0x00, 0x05, 0x00])),
+        ),
+        (
+            pad(20, &[0x11, 0xFF, 0x00, 0x0B, 0x03]),
+            Some(pad(7, &[0x10, 0xFF, 0x00, 0x0B, 0x00, 0x03, 0x00])),
+        ),
+        (
+            pad(20, &[0x11, 0xFF, 0x00, 0x0B, 0x02]),
+            Some(pad(7, &[0x10, 0xFF, 0x00, 0x0B, 0x10, 0x04, 0x00])),
+        ),
+        (
+            pad(20, &[0x11, 0xFF, 0x00, 0x0B, 0x06]),
+            Some(pad(7, &[0x10, 0xFF, 0x03, 0x0B, 0x00, 0x00, 0x00])),
+        ),
+        (
+            pad(20, &[0x11, 0xFF, 0x03, 0x0B, 0x00]),
+            Some(pad(7, &[0x10, 0xFF, 0x03, 0x2B, 0x00, 0x00, 0x00])),
+        ),
+        (
+            pad(20, &[0x11, 0xFF, 0x03, 0x2B, 0x03]),
+            Some(pad(7, &[0x10, 0xFF, 0x02, 0x0B, 0x00, 0x00, 0x00])),
+        ),
+        (
+            pad(20, &[0x11, 0xFF, 0x02, 0x0B, 0x00, 0x1A, 0x2B, 0x3C, 0x4D]),
+            Some(pad(7, &[0x10, 0xFF, 0x06, 0x1B, 0x00, 0x00, 0x00])),
+        ),
+        (
+            pad(20, &[0x11, 0xFF, 0x06, 0x1B, 0x52, 0x04, 0x01, 0x00]),
+            None,
+        ),
+    ] {
+        let out = send(
+            &mut hub,
+            HubInput::Report {
+                collection: cable_long,
+                origin: ReportOrigin::Input,
+                bytes: reply,
+            },
+        );
+        assert_eq!(
+            out,
+            expected_out
+                .into_iter()
+                .map(|b| (cable_short, b))
+                .collect::<Vec<_>>()
+        );
+    }
+    check(
+        &hub,
+        "cable handoff",
+        &Expect {
+            key: "logi:unit:1A2B3C4D",
+            name: "PRO X Superlight",
+            kind: DeviceKind::Mouse,
+            via: Via::Usb,
+            level: Level::Percent(82),
+            millivolts: None,
+            charge: Charge::Charging,
+            presence: Presence::Online,
+        },
+    );
+    assert!(send(&mut hub, HubInput::GroupRemoved(GroupId(7))).is_empty());
+    check(
+        &hub,
+        "after receiver removed",
+        &Expect {
+            key: "logi:unit:1A2B3C4D",
+            name: "PRO X Superlight",
+            kind: DeviceKind::Mouse,
+            via: Via::Usb,
+            level: Level::Percent(82),
+            millivolts: None,
+            charge: Charge::Charging,
+            presence: Presence::Online,
+        },
+    );
+}
+
+#[test]
+fn hidpp_replug_without_level_preserves_cached_sample_age() {
+    let name = "headset_long_only_discovery.txt";
+    let mut hub = replay(
+        name,
+        include_str!("fixtures/hidpp/headset_long_only_discovery.txt"),
+        headset(),
+    );
+    let before = hub.snapshot()[0].clone();
+    assert_eq!(before.level, Some(Level::Percent(68)));
+    assert_eq!(before.millivolts, Some(3971));
+    assert_eq!(before.source, Source::Push);
+    let saved_at = before.updated_ms;
+
+    let pad = |bytes: &[u8]| {
+        let mut out = bytes.to_vec();
+        out.resize(20, 0);
+        out
+    };
+    let mut now = saved_at + 10_000;
+    hub.handle(HubInput::GroupRemoved(GroupId(8)), now);
+    now += 1_000;
+    let replugged = HidGroup {
+        id: GroupId(9),
+        collections: vec![collection(
+            LONG,
+            0xFF43,
+            0x0202,
+            20,
+            0x0ABA,
+            "PRO X Wireless Gaming Headset",
+        )],
+    };
+    let out = sends(hub.handle(HubInput::GroupArrived(replugged), now));
+    assert_eq!(
+        out,
+        vec![(LONG, pad(&[0x11, 0xFF, 0x00, 0x1B, 0, 0, 0x5A]))]
+    );
+    for reply in [
+        pad(&[0x11, 0xFF, 0x00, 0x1B, 0x04, 0x02, 0x5A]),
+        pad(&[0x11, 0xFF, 0x00, 0x0B, 0x00]),
+        pad(&[0x11, 0xFF, 0x00, 0x0B, 0x00]),
+        pad(&[0x11, 0xFF, 0x00, 0x0B, 0x00]),
+        pad(&[0x11, 0xFF, 0x00, 0x0B, 0x00]),
+        pad(&[0x11, 0xFF, 0x00, 0x0B, 0x00]),
+        pad(&[0x11, 0xFF, 0x00, 0x0B, 0x06]),
+        pad(&[0x11, 0xFF, 0xFF, 0x06, 0x0B, 0x05]),
+    ] {
+        now += 1;
+        let _ = sends(hub.handle(
+            HubInput::Report {
+                collection: LONG,
+                origin: ReportOrigin::Input,
+                bytes: reply,
+            },
+            now,
+        ));
+    }
+    let after = hub.snapshot()[0].clone();
+    assert_eq!(after.key, before.key);
+    assert_eq!(after.presence, Presence::Asleep);
+    assert_eq!(after.level, Some(Level::Percent(68)));
+    assert_eq!(after.millivolts, Some(3971));
+    assert_eq!(after.updated_ms, saved_at);
+    assert_eq!(after.source, Source::Push);
 }
