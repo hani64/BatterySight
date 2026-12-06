@@ -32,7 +32,7 @@
 ## Docs & Comment Policy Checker
 
 - **`.github/scripts/check_docs_policy.py`**:
-  - Python 3 script using `markdown-it-py` (hash-pinned in `.github/scripts/requirements.txt`), run by CI (`policy` job in `.github/workflows/ci.yml`) and locally (`pip install --require-hashes --only-binary=:all: --no-deps -r .github/scripts/requirements.txt && python .github/scripts/check_docs_policy.py`).
+  - Python 3 script using `markdown-it-py` (hash-pinned in `.github/scripts/requirements.txt`), run by CI (`policy` job in `.github/workflows/ci.yml`) and locally by installing dependencies (`pip install --require-hashes --only-binary=:all: --no-deps -r .github/scripts/requirements.txt`) then running `python .github/scripts/check_docs_policy.py`.
   - Enforces:
     1. Zero comments in all Rust files (`crates/**/*.rs`, including `//`, `///`, `//!`, `/* ... */`, and `#[doc = ...]` / `#![doc = ...]`).
     2. Zero `#` comments in catalog files (`crates/core/catalog/*.toml`).
