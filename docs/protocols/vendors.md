@@ -114,6 +114,14 @@
 - **HP `06 FF BB` headsets (`hyperx_legacy = "hp-06ffbb"`, Cloud II Wireless HP `03F0:0696/018B`, Cloud Stinger 2 Wireless `03F0:0D93`)**: Uses `FF90:0303` (interface 0 for Cloud II Wireless HP, interface 3 for Cloud Stinger 2 Wireless; 52-byte output, >= 20-byte input, report ID `0x06`). Strictly allowlists only `06 FF BB 03` (charging) and `06 FF BB 02` (battery + big-endian mV), never sending `06 FF BB 01` (which unmutes the mic / resets state) or `06 FF BB 22` (sets auto-off). Queries during audible audio with a 5-minute `MIN_QUERY_GAP_MS`.
 - **NGENUITY2 legacy mice (`hyperx_legacy = "ngenuity2-receiver"` / `"ngenuity2-cable"`, Pulsefire Dart `0951:16E1/16E2`, Pulsefire Haste Wireless `03F0:028E/048E`)**: Uses `FF00:0001` interface 2 (and `FF13:0001` interface 1 for Pulsefire Dart on USB cable `0951:16E2`, 65-byte unnumbered reports including leading report ID `0x00`). Strictly allowlists `00 46` (receiver connection check) and `00 51` (battery heartbeat), never sending `DE FF` flash save or `D0`/`D1`/`D2` settings/LED writes. Receiver probes `00 46` first (`0` marks asleep without sending `00 51` and suppresses resume/refresh probes until `FF 03` reports awake), rejects malformed `51 00 02 ...` replies and `0`/`0xFF` sentinel levels, and handles unsolicited `FF 03` wake/sleep pushes.
 
+## Corsair Bragi Wireless Headsets
+
+`crates/core/src/engines/corsair_bragi.rs` implements `CorsairBragiEngine` (`engine = "corsair-bragi"`) for Corsair Bragi wireless headsets (Virtuoso RGB Wireless XT/SE/MAX, HS80 RGB/MAX, Void Wireless V2) on vendor collection `FF42:0001` (64-byte output report `0x02`, 64-byte input report `0x01`, interface 3 or 4).
+
+- Stays strictly in hardware mode: allowlists only two exact 64-byte `ReportKind::Output` GET frames (`02 <route> 02 10` charge state, `02 <route> 02 0F` battery tenths of %), where `<route>` is `0x09` on wireless receivers (and wired Virtuoso SE) and `0x08` on wired Virtuoso XT / HS80. Never sends `01 03 00 02` software-mode switches, settings writes, or keepalive `0x12` (which resets wired HS80).
+- Matches `01 <source> 02 <status> <u32 LE>` replies strictly against the active query phase (`1..=3` for charge, `1..=1000` tenths for level), treats status `0x05` as `Presence::Offline`, skips unsolicited `0x0E` volume events, and passively parses `0x03` property notifications when emitted.
+- Wireless receivers declare `query_wakes = true` and `audio = true` (`MIN_QUERY_GAP_MS = 300_000`) without `group_one_shots`, so idle/asleep headsets are never woken on resume or refresh.
+
 ## System Path Parsing
 
 `crates/win/src/system/mod.rs` classifies HID device paths purely from Configuration Manager path strings without opening any device:

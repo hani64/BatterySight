@@ -23,6 +23,16 @@ pub enum EngineKind {
     SteelseriesMouse,
     #[serde(rename = "hyperx-legacy")]
     HyperxLegacy,
+    #[serde(rename = "corsair-bragi")]
+    CorsairBragi,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CorsairBragiMode {
+    ReceiverSlot1,
+    CableDirect,
+    CableSlot1,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -179,6 +189,7 @@ pub struct DeviceEntry {
     pub evision: Option<EvisionForm>,
     pub steelseries_mouse: Option<SteelseriesMouseReport>,
     pub hyperx_legacy: Option<HyperxLegacyReport>,
+    pub corsair_bragi: Option<CorsairBragiMode>,
     pub quirks: Quirks,
 }
 
@@ -253,6 +264,7 @@ struct RawDevice {
     evision: Option<EvisionForm>,
     steelseries_mouse: Option<SteelseriesMouseReport>,
     hyperx_legacy: Option<HyperxLegacyReport>,
+    corsair_bragi: Option<CorsairBragiMode>,
     #[serde(default)]
     quirks: Quirks,
 }
@@ -278,6 +290,7 @@ const BUILTIN_FILES: &[&str] = &[
     include_str!("../catalog/evision.toml"),
     include_str!("../catalog/steelseries_mice.toml"),
     include_str!("../catalog/hyperx_legacy.toml"),
+    include_str!("../catalog/corsair_bragi.toml"),
 ];
 
 impl Catalog {
@@ -335,6 +348,7 @@ impl Catalog {
                     evision: d.evision,
                     steelseries_mouse: d.steelseries_mouse,
                     hyperx_legacy: d.hyperx_legacy,
+                    corsair_bragi: d.corsair_bragi,
                     quirks: d.quirks,
                 })
             })
