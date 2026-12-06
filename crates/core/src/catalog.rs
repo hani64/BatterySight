@@ -15,6 +15,13 @@ pub enum EngineKind {
     Sonix,
     #[serde(rename = "corsair-void")]
     CorsairVoid,
+    Compx17,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Compx17Config {
+    pub wired_pids: Vec<u16>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -128,6 +135,7 @@ pub struct DeviceEntry {
     pub rapoo: Option<RapooConfig>,
     pub steelseries: Option<SteelseriesReport>,
     pub hyperx: Option<HyperxReport>,
+    pub compx17: Option<Compx17Config>,
     pub quirks: Quirks,
 }
 
@@ -197,6 +205,7 @@ struct RawDevice {
     rapoo: Option<RapooConfig>,
     steelseries: Option<SteelseriesReport>,
     hyperx: Option<HyperxReport>,
+    compx17: Option<Compx17Config>,
     #[serde(default)]
     quirks: Quirks,
 }
@@ -217,6 +226,7 @@ const BUILTIN_FILES: &[&str] = &[
     include_str!("../catalog/hyperx.toml"),
     include_str!("../catalog/pulsar.toml"),
     include_str!("../catalog/corsair.toml"),
+    include_str!("../catalog/compx.toml"),
 ];
 
 impl Catalog {
@@ -269,6 +279,7 @@ impl Catalog {
                     rapoo: d.rapoo,
                     steelseries: d.steelseries,
                     hyperx: d.hyperx,
+                    compx17: d.compx17,
                     quirks: d.quirks,
                 })
             })

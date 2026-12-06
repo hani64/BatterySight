@@ -2569,3 +2569,234 @@ fn corsair_void_rejects_wrong_collections_and_malformed_frames() {
     }
     assert!(hub.snapshot().is_empty());
 }
+
+fn compx17_group(vid: u16, pid: u16) -> HidGroup {
+    HidGroup {
+        id: GroupId(1),
+        collections: vec![
+            Collection {
+                id: OTHER,
+                vid,
+                pid,
+                usage_page: 1,
+                usage: 2,
+                interface: Some(0),
+                input_len: 8,
+                input_report_05: None,
+                output_len: 0,
+                feature_len: 0,
+                product: String::new(),
+            },
+            Collection {
+                id: RX,
+                vid,
+                pid,
+                usage_page: 0xFF02,
+                usage: 0x0002,
+                interface: Some(1),
+                input_len: 17,
+                input_report_05: None,
+                output_len: 17,
+                feature_len: 0,
+                product: String::new(),
+            },
+        ],
+    }
+}
+
+fn compx17_frame(cmd: u8, payload: &[u8]) -> Vec<u8> {
+    let mut frame = vec![0u8; 17];
+    frame[0] = 0x08;
+    frame[1] = cmd;
+    frame[6..6 + payload.len()].copy_from_slice(payload);
+    let sum = frame[..16]
+        .iter()
+        .fold(0u8, |acc, &byte| acc.wrapping_add(byte));
+    frame[16] = 0x55u8.wrapping_sub(sum);
+    frame
+}
+
+#[test]
+fn compx17_online_probe_battery_read_voltage_charging_and_power_event() {
+    let expected_online = vec![0x08, 0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x4A];
+    let expected_battery = vec![0x08, 0x04, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x49];
+
+    let mut hub = hub();
+    assert!(
+        hub.handle(HubInput::GroupArrived(compx17_group(0x3554, 0xF508)), 0)
+            .is_empty()
+    );
+    assert_eq!(
+        hub.handle(HubInput::Tick, 100),
+        [HubOutput::Send {
+            collection: RX,
+            kind: ReportKind::Output,
+            bytes: expected_online.clone(),
+            deadline: None,
+            set_id: None,
+        }]
+    );
+
+    assert_eq!(
+        hub.handle(
+            HubInput::Report {
+                collection: RX,
+                origin: ReportOrigin::Input,
+                bytes: compx17_frame(0x03, &[1]),
+            },
+            110,
+        ),
+        [HubOutput::Send {
+            collection: RX,
+            kind: ReportKind::Output,
+            bytes: expected_battery.clone(),
+            deadline: None,
+            set_id: None,
+        }]
+    );
+
+    let out = hub.handle(
+        HubInput::Report {
+            collection: RX,
+            origin: ReportOrigin::Input,
+            bytes: compx17_frame(0x04, &[80, 0, 0x0F, 0xAD]),
+        },
+        120,
+    );
+    assert_eq!(out, [HubOutput::StateChanged]);
+    let state = &hub.snapshot()[0];
+    assert_eq!(state.name, "Pulsar X2 V2 / X2H / X2A / Xlite V3");
+    assert_eq!(state.kind, DeviceKind::Mouse);
+    assert_eq!(state.via, Via::Receiver);
+    assert_eq!(state.level, Some(Level::Percent(80)));
+    assert_eq!(state.millivolts, Some(4013));
+    assert_eq!(state.charge, Charge::Discharging);
+    assert_eq!(state.presence, Presence::Online);
+    assert_eq!(state.source, Source::Query);
+
+    assert!(
+        hub.handle(
+            HubInput::Report {
+                collection: RX,
+                origin: ReportOrigin::Input,
+                bytes: compx17_frame(0x04, &[0, 0, 0, 0]),
+            },
+            5_000,
+        )
+        .is_empty()
+    );
+    assert_eq!(hub.snapshot()[0].level, Some(Level::Percent(80)));
+
+    let mut power_event = vec![
+        0x08, 0x0A, 0, 0, 0, 0x0A, 0x40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xF9,
+    ];
+    assert!(
+        hub.handle(
+            HubInput::Report {
+                collection: RX,
+                origin: ReportOrigin::Input,
+                bytes: power_event.clone(),
+            },
+            10_000,
+        )
+        .is_empty()
+    );
+
+    assert_eq!(
+        hub.handle(
+            HubInput::Report {
+                collection: RX,
+                origin: ReportOrigin::Input,
+                bytes: power_event.clone(),
+            },
+            70_000,
+        ),
+        [HubOutput::Send {
+            collection: RX,
+            kind: ReportKind::Output,
+            bytes: expected_online.clone(),
+            deadline: None,
+            set_id: None,
+        }]
+    );
+
+    assert_eq!(
+        hub.handle(
+            HubInput::Report {
+                collection: RX,
+                origin: ReportOrigin::Input,
+                bytes: compx17_frame(0x03, &[0]),
+            },
+            70_010,
+        ),
+        [HubOutput::StateChanged]
+    );
+    assert_eq!(hub.snapshot()[0].presence, Presence::Asleep);
+
+    power_event[16] ^= 1;
+    assert!(
+        hub.handle(
+            HubInput::Report {
+                collection: RX,
+                origin: ReportOrigin::Input,
+                bytes: power_event,
+            },
+            200_000,
+        )
+        .is_empty()
+    );
+
+    let out = hub.handle(
+        HubInput::Report {
+            collection: RX,
+            origin: ReportOrigin::Input,
+            bytes: compx17_frame(0x04, &[100, 1, 0x10, 0x68]),
+        },
+        200_010,
+    );
+    assert_eq!(out, [HubOutput::StateChanged]);
+    let state = &hub.snapshot()[0];
+    assert_eq!(state.level, Some(Level::Percent(100)));
+    assert_eq!(state.millivolts, Some(4200));
+    assert_eq!(state.charge, Charge::Full);
+    assert_eq!(state.presence, Presence::Online);
+    assert_eq!(state.source, Source::Push);
+}
+
+#[test]
+fn compx17_wired_cable_and_catalog_models_resolve() {
+    for (vid, pid, expected_name, expected_via) in [
+        (
+            0x3554,
+            0xF507,
+            "Pulsar X2 V2 / X2H / X2A / Xlite V3",
+            Via::Usb,
+        ),
+        (0x3710, 0x5406, "Pulsar X2 CrazyLight", Via::Receiver),
+        (0x3710, 0x3414, "Pulsar X2 CrazyLight", Via::Usb),
+        (0x3554, 0xF57C, "Kysona M600", Via::Receiver),
+        (0x3554, 0xF58A, "VXE Dragonfly R1 Pro", Via::Receiver),
+        (0x373B, 0x1085, "ATK VXE R1 SE+", Via::Receiver),
+        (0x3554, 0xF510, "LAMZU Atlantis Mini 4K", Via::Receiver),
+        (0x3770, 0x0100, "Hitscan Hyperlight", Via::Receiver),
+    ] {
+        let mut hub = hub();
+        hub.handle(HubInput::GroupArrived(compx17_group(vid, pid)), 0);
+        assert_eq!(
+            hub.handle(
+                HubInput::Report {
+                    collection: RX,
+                    origin: ReportOrigin::Input,
+                    bytes: compx17_frame(0x04, &[62, 1, 0x0F, 0x50]),
+                },
+                10,
+            ),
+            [HubOutput::StateChanged]
+        );
+        let state = &hub.snapshot()[0];
+        assert_eq!(state.name, expected_name);
+        assert_eq!(state.via, expected_via);
+        assert_eq!(state.level, Some(Level::Percent(62)));
+        assert_eq!(state.charge, Charge::Charging);
+    }
+}

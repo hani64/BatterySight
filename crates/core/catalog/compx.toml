@@ -1,0 +1,125 @@
+[[device]]
+name = "Pulsar X2 V2 / X2H / X2A / Xlite V3"
+vid = 0x3554
+pids = [0xF507, 0xF508, 0xF509]
+kind = "mouse"
+engine = "compx17"
+status = "source-verified"
+source = "Linux drivers/hid/hid-pulsar.c:209-337,730-752 and hid-ids.h:256-260 (4dd10fb), PulsarBattery Legacy17Protocol.cs:96-112: 17-byte report 08 on interface 1 FF02:0002"
+send = { interface = 1, usage_page = 0xFF02, usage = 0x0002, input_len = 17, output_len = 17 }
+compx17 = { wired_pids = [0xF507] }
+
+[[device]]
+name = "Pulsar X2 CrazyLight"
+vid = 0x3710
+pids = [0x5406, 0x3414]
+kind = "mouse"
+engine = "compx17"
+status = "source-verified"
+source = "HeyOkay/HaloBattery providers/pulsar.py:1-95 and pulsar-mouse-linux README.md:53-63: 17-byte Compx report 08 on interface 1 FF02:0002 under VID 3710"
+send = { interface = 1, usage_page = 0xFF02, usage = 0x0002, input_len = 17, output_len = 17 }
+compx17 = { wired_pids = [0x3414] }
+
+[[device]]
+name = "Kysona M600"
+vid = 0x3554
+pids = [0xF57C, 0xF57D, 0xF5D5]
+kind = "mouse"
+engine = "compx17"
+status = "source-verified"
+source = "Linux drivers/hid/hid-kysona.c:84-92 (v6.18) and hid-pulsar.c:730-752 (4dd10fb): 17-byte report 08 on interface 1 FF02:0002 for dongle, wired, and M600 V2 dongle"
+send = { interface = 1, usage_page = 0xFF02, usage = 0x0002, input_len = 17, output_len = 17 }
+compx17 = { wired_pids = [0xF57D] }
+
+[[device]]
+name = "VXE Dragonfly R1 Pro"
+vid = 0x3554
+pids = [0xF58A, 0xF58C]
+kind = "mouse"
+engine = "compx17"
+status = "source-verified"
+source = "Linux drivers/hid/hid-pulsar.c:730-752 (4dd10fb) and S1berla/vxe-r1-pro-max-battery docs/protocol.md:125-145: 17-byte report 08 on interface 1 FF02:0002"
+send = { interface = 1, usage_page = 0xFF02, usage = 0x0002, input_len = 17, output_len = 17 }
+compx17 = { wired_pids = [0xF58C] }
+
+[[device]]
+name = "ATK VXE R1 SE+ (Wired)"
+vid = 0x3554
+pids = [0xF58F]
+kind = "mouse"
+engine = "compx17"
+status = "source-verified"
+source = "Linux drivers/hid/hid-pulsar.c:730-752 and hid-ids.h:256-260 (4dd10fb): 17-byte report 08 on interface 1 FF02:0002"
+send = { interface = 1, usage_page = 0xFF02, usage = 0x0002, input_len = 17, output_len = 17 }
+compx17 = { wired_pids = [0xF58F] }
+
+[[device]]
+name = "ATK VXE R1 SE+"
+vid = 0x373B
+pids = [0x1085]
+kind = "mouse"
+engine = "compx17"
+status = "source-verified"
+source = "Linux drivers/hid/hid-pulsar.c:730-752 and hid-ids.h:256-260 (4dd10fb, Tested-by on ATK hardware): 17-byte report 08 on interface 1 FF02:0002"
+send = { interface = 1, usage_page = 0xFF02, usage = 0x0002, input_len = 17, output_len = 17 }
+
+[[device]]
+name = "ATK A9 Ultimate"
+vid = 0x373B
+pids = [0x11B6, 0x11D9]
+kind = "mouse"
+engine = "compx17"
+status = "source-verified"
+source = "HeyOkay/HaloBattery providers/pulsar.py:1-95: 17-byte Compx report 08 on interface 1 FF02:0002"
+send = { interface = 1, usage_page = 0xFF02, usage = 0x0002, input_len = 17, output_len = 17 }
+
+[[device]]
+name = "LAMZU Atlantis Mini 4K"
+vid = 0x3554
+pids = [0xF50F, 0xF510]
+kind = "mouse"
+engine = "compx17"
+status = "source-verified"
+source = "OpenMouse-Project/mouse-protocol docs/lamzu-atlantis-testing.md:22-28,74-83: 17-byte report 08 on interface 1 FF02:0002 for cable and 4K receiver"
+send = { interface = 1, usage_page = 0xFF02, usage = 0x0002, input_len = 17, output_len = 17 }
+compx17 = { wired_pids = [0xF50F] }
+
+[[device]]
+name = "Hitscan Hyperlight"
+vid = 0x3770
+pids = [0x0100, 0x0200, 0x0300]
+kind = "mouse"
+engine = "compx17"
+status = "source-verified"
+source = "HeyOkay/HaloBattery providers/pulsar.py:1-95 and OpenMouse-Project/mouse-protocol docs/hitscan-protocol.md: 17-byte Compx report 08 on interface 1 FF02:0002"
+send = { interface = 1, usage_page = 0xFF02, usage = 0x0002, input_len = 17, output_len = 17 }
+
+[[device]]
+name = "Redragon M991 / K1NG"
+vid = 0x3554
+pids = [0xF55E]
+kind = "mouse"
+engine = "compx17"
+status = "source-verified"
+source = "HeyOkay/HaloBattery providers/pulsar.py:1-95: user-tested 17-byte Compx report 08 on interface 1 FF02:0002"
+send = { interface = 1, usage_page = 0xFF02, usage = 0x0002, input_len = 17, output_len = 17 }
+
+[[device]]
+name = "Scyrox V6 / V8"
+vid = 0x3554
+pids = [0xF5F6, 0xF5F7]
+kind = "mouse"
+engine = "compx17"
+status = "source-verified"
+source = "HeyOkay/HaloBattery providers/pulsar.py:1-95: 17-byte Compx report 08 on interface 1 FF02:0002"
+send = { interface = 1, usage_page = 0xFF02, usage = 0x0002, input_len = 17, output_len = 17 }
+
+[[device]]
+name = "Cougar Wireless Mouse"
+vid = 0x3554
+pids = [0xF5DC, 0xF5DE, 0xF5DF]
+kind = "mouse"
+engine = "compx17"
+status = "source-verified"
+source = "HeyOkay/HaloBattery providers/pulsar.py:1-95: 17-byte Compx report 08 on interface 1 FF02:0002"
+send = { interface = 1, usage_page = 0xFF02, usage = 0x0002, input_len = 17, output_len = 17 }
