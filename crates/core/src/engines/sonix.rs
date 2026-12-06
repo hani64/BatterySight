@@ -264,6 +264,7 @@ impl SonixEngine {
     fn input(&mut self, bytes: &[u8], now: Ms) -> Vec<Action> {
         match bytes {
             [0x05, 0x07, charge @ 0..=1, level @ 0..=100, 1, ..] => {
+                self.linked = true;
                 self.grace = None;
                 let charge = if *charge == 1 {
                     Charge::Charging
