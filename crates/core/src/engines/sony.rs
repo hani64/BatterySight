@@ -275,6 +275,7 @@ impl SonyHeadsetEngine {
         }
         if bytes[2] != INZONE_HCI_EVENT
             || bytes[3] != INZONE_EVENT_CODE
+            || usize::from(bytes[4]) != hid_len - 4
             || bytes[5] != 0
             || bytes[6] != INZONE_KEY_LO
             || bytes[7] != INZONE_KEY_HI
@@ -329,7 +330,11 @@ impl SonyHeadsetEngine {
             }
             INZONE_EID_LINK if !payload.is_empty() => match payload[0] {
                 0 => self.emit_offline(),
-                1 if self.registered && !self.online => vec![Action::Connected(self.key.clone())],
+                1 if !self.registered => vec![Action::Connected(self.group_key.clone())],
+                1 if !self.online => {
+                    self.online = true;
+                    vec![Action::Connected(self.key.clone())]
+                }
                 _ => Vec::new(),
             },
             _ => Vec::new(),
