@@ -304,7 +304,7 @@ def strip_fenced_blocks(text: str) -> list[tuple[int, str]]:
     out: list[tuple[int, str]] = []
     fence_char: str | None = None
     fence_len = 0
-    open_re = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
+    open_re = re.compile(r"^ {0,3}(`{3,}|~{3,})")
     for idx, line in enumerate(text.splitlines(), 1):
         if fence_char is None:
             m = open_re.match(line)
@@ -379,7 +379,7 @@ def main() -> int:
     }
 
     root_resolved = ROOT.resolve()
-    ref_def_re = re.compile(r"^\s{0,3}\[(?!\^)[^\]]+\]:\s*(.+?)\s*$")
+    ref_def_re = re.compile(r"^ {0,3}\[(?!\^)[^\]]+\]:\s*(.+?)\s*$")
 
     docs_index = docs_dir / "README.md"
     indexed_targets: set[Path] = set()
