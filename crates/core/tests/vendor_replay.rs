@@ -210,6 +210,7 @@ fn rapoo_vt3_pro_max_and_nordic_v2_catalog_entries_replay() {
         (0x1420, 0x4620, "Rapoo VT0 Max"),
     ] {
         let mut status = NORDIC;
+        status[7] = 0;
         status[13] = (wired & 0xFF) as u8;
         status[14] = (wired >> 8) as u8;
         replay(collection(dongle, 2, 19), &status, name, 65, Via::Receiver);
