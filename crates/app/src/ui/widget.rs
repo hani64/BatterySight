@@ -257,22 +257,43 @@ impl Widgets {
             if stale {
                 paint(w, views, dpi, height, light);
             }
-            if let Some(p) = w.painted {
-                let anchor = anchor_x(w.bar, &self.parts, bar_rect);
-                let obstacles = obstacles(w.bar, &self.parts, bar_rect);
-                let center_left = center_left_x(w.bar, &self.parts, bar_rect);
-                let placement = PlacementInput {
+        }
+        let prepared: Vec<Option<PreparedBar>> = self
+            .widgets
+            .iter()
+            .map(|w| {
+                let painted = w.painted?;
+                let bar_rect = window_rect(w.bar);
+                Some(PreparedBar {
                     bar_rect,
-                    strip_width: p.size.cx,
-                    gap: 4 * p.dpi as i32 / 96,
-                    side: self.side,
-                    offset_px: i32::from(self.offset) * p.dpi as i32 / 96,
-                    right_anchor: anchor,
-                    obstacles: &obstacles,
-                    center_left,
+                    painted,
+                    right_anchor: anchor_x(w.bar, &self.parts, bar_rect),
+                    obstacles: obstacles(w.bar, &self.parts, bar_rect),
+                    center_left: center_left_x(w.bar, &self.parts, bar_rect),
                     is_xaml: is_xaml(w.bar),
-                };
-                position(w, &placement, p, &mut self.narrower);
+                })
+            })
+            .collect();
+        let inputs: Vec<Option<PlacementInput<'_>>> = prepared
+            .iter()
+            .map(|entry| {
+                entry.as_ref().map(|b| PlacementInput {
+                    bar_rect: b.bar_rect,
+                    strip_width: b.painted.size.cx,
+                    gap: 4 * b.painted.dpi as i32 / 96,
+                    side: self.side,
+                    offset_px: i32::from(self.offset) * b.painted.dpi as i32 / 96,
+                    right_anchor: b.right_anchor,
+                    obstacles: &b.obstacles,
+                    center_left: b.center_left,
+                    is_xaml: b.is_xaml,
+                })
+            })
+            .collect();
+        let placements = resolve_placements(&inputs);
+        for ((w, entry), placed) in self.widgets.iter_mut().zip(&prepared).zip(placements) {
+            if let Some(b) = entry {
+                position(w, b.bar_rect, placed, b.painted, &mut self.narrower);
             }
         }
         if ask_uia {
@@ -654,6 +675,16 @@ fn paint(w: &mut Widget, views: &[DeviceView], dpi: u32, height: i32, light: boo
     }
 }
 
+struct PreparedBar {
+    bar_rect: RECT,
+    painted: Painted,
+    right_anchor: Option<i32>,
+    obstacles: Vec<(i32, i32)>,
+    center_left: Option<i32>,
+    is_xaml: bool,
+}
+
+#[derive(Clone, Copy)]
 struct PlacementInput<'a> {
     bar_rect: RECT,
     strip_width: i32,
@@ -664,6 +695,28 @@ struct PlacementInput<'a> {
     obstacles: &'a [(i32, i32)],
     center_left: Option<i32>,
     is_xaml: bool,
+}
+
+fn resolve_placements(inputs: &[Option<PlacementInput<'_>>]) -> Vec<Option<(i32, bool)>> {
+    let initial: Vec<Option<(i32, bool)>> = inputs
+        .iter()
+        .map(|input| input.as_ref().and_then(place_widget))
+        .collect();
+    if !initial.iter().any(|p| matches!(p, Some((_, true)))) {
+        return initial;
+    }
+    inputs
+        .iter()
+        .zip(initial)
+        .map(|(input, placed)| match (input, placed) {
+            (Some(input), Some((_, false))) => place_widget(&PlacementInput {
+                side: WidgetSide::Right,
+                offset_px: 0,
+                ..*input
+            }),
+            (_, other) => other,
+        })
+        .collect()
 }
 
 fn place_widget(input: &PlacementInput<'_>) -> Option<(i32, bool)> {
@@ -684,8 +737,17 @@ fn place_widget(input: &PlacementInput<'_>) -> Option<(i32, bool)> {
         );
         let max_left = limit - input.gap - input.strip_width;
         if natural <= max_left {
-            let left = natural.saturating_add(input.offset_px).min(max_left);
-            return Some((left, true));
+            let target = natural.saturating_add(input.offset_px);
+            let cleared = step_past_right(target, input.strip_width, input.gap, input.obstacles);
+            if cleared <= max_left
+                && !overlaps_obstacle(cleared, input.strip_width, input.obstacles)
+            {
+                return Some((cleared, true));
+            }
+            let clamped = target.min(max_left);
+            if !overlaps_obstacle(clamped, input.strip_width, input.obstacles) {
+                return Some((clamped, true));
+            }
         }
     }
     let anchor = input.right_anchor?;
@@ -719,12 +781,13 @@ fn overlaps_obstacle(left: i32, width: i32, obstacles: &[(i32, i32)]) -> bool {
 
 fn position(
     w: &mut Widget,
-    placement: &PlacementInput<'_>,
+    bar_rect: RECT,
+    placed: Option<(i32, bool)>,
     p: Painted,
     narrower: &mut Option<Narrower>,
 ) {
     let shown = style_visible(w.hwnd);
-    let Some((screen_left, on_left)) = place_widget(placement) else {
+    let Some((screen_left, on_left)) = placed else {
         if shown {
             let _ = unsafe {
                 SetWindowPos(
@@ -746,7 +809,7 @@ fn position(
     w.on_left = on_left;
     let mut point = POINT {
         x: screen_left,
-        y: placement.bar_rect.top,
+        y: bar_rect.top,
     };
 
     let _ = unsafe { ScreenToClient(w.bar, &mut point) };
@@ -1121,7 +1184,7 @@ fn serve_parts(requests: &Receiver<UiaRequest>, results: &Sender<Vec<Parts>>) {
             found = look_up(&uia, &all, &bars);
         } else {
             for f in &mut found {
-                f.read_widgets_again(&uia, &all);
+                f.read_widgets_again(&uia, &all, side);
             }
         }
         let parts: Vec<Parts> = found.iter().map(|f| f.parts).collect();
@@ -1146,12 +1209,25 @@ struct Found {
 impl Found {
     fn polls_widgets(&self, side: WidgetSide) -> bool {
         let bar = window_rect(HWND(self.parts.bar as *mut c_void));
-        self.parts
-            .widgets
-            .is_some_and(|(left, _)| polls_widgets(left, bar.right - bar.left, side))
+        polls_uia(
+            self.parts.widgets.map(|(left, _)| left),
+            bar.right - bar.left,
+            side,
+        )
     }
 
-    fn read_widgets_again(&mut self, uia: &IUIAutomation, all: &IUIAutomationCondition) {
+    fn read_widgets_again(
+        &mut self,
+        uia: &IUIAutomation,
+        all: &IUIAutomationCondition,
+        side: WidgetSide,
+    ) {
+        if side == WidgetSide::Left {
+            if let Some(again) = look_up(uia, all, &[(self.parts.bar, self.primary)]).pop() {
+                *self = again;
+            }
+            return;
+        }
         let Some(button) = &self.button else { return };
         let bar = HWND(self.parts.bar as *mut c_void);
         let bar_rect = window_rect(bar);
@@ -1173,8 +1249,8 @@ fn beside_tray(left: i32, bar_width: i32) -> bool {
     left > bar_width / 2
 }
 
-fn polls_widgets(left: i32, bar_width: i32, side: WidgetSide) -> bool {
-    side == WidgetSide::Left || beside_tray(left, bar_width)
+fn polls_uia(widgets_left: Option<i32>, bar_width: i32, side: WidgetSide) -> bool {
+    side == WidgetSide::Left || widgets_left.is_some_and(|left| beside_tray(left, bar_width))
 }
 
 fn is_center_button(id: &str) -> bool {
@@ -1463,10 +1539,89 @@ mod tests {
         assert!(!beside_tray(12, 2560));
         assert!(!beside_tray(1280, 2560));
 
-        assert!(polls_widgets(2101, 2560, WidgetSide::Right));
-        assert!(!polls_widgets(12, 2560, WidgetSide::Right));
-        assert!(polls_widgets(12, 2560, WidgetSide::Left));
-        assert!(polls_widgets(2101, 2560, WidgetSide::Left));
+        assert!(polls_uia(Some(2101), 2560, WidgetSide::Right));
+        assert!(!polls_uia(Some(12), 2560, WidgetSide::Right));
+        assert!(!polls_uia(None, 2560, WidgetSide::Right));
+        assert!(polls_uia(Some(12), 2560, WidgetSide::Left));
+        assert!(polls_uia(Some(2101), 2560, WidgetSide::Left));
+        assert!(polls_uia(None, 2560, WidgetSide::Left));
+    }
+
+    #[test]
+    fn place_widget_left_rechecks_obstacles_after_offset() {
+        let bar = RECT {
+            left: 0,
+            top: 1032,
+            right: 1920,
+            bottom: 1080,
+        };
+        let base = PlacementInput {
+            bar_rect: bar,
+            strip_width: 102,
+            gap: 4,
+            side: WidgetSide::Left,
+            offset_px: 0,
+            right_anchor: Some(1700),
+            obstacles: &[(400, 600)],
+            center_left: Some(900),
+            is_xaml: true,
+        };
+        assert_eq!(place_widget(&base), Some((4, true)));
+
+        let nudged = PlacementInput {
+            offset_px: 400,
+            ..base
+        };
+        assert_eq!(place_widget(&nudged), Some((604, true)));
+
+        let blocked_center = PlacementInput {
+            offset_px: 400,
+            center_left: Some(700),
+            ..base
+        };
+        assert_eq!(place_widget(&blocked_center), Some((1194, false)));
+    }
+
+    #[test]
+    fn resolve_placements_keeps_fallback_bars_from_reversing_on_mixed_nudge() {
+        let bar = RECT {
+            left: 0,
+            top: 1032,
+            right: 1920,
+            bottom: 1080,
+        };
+        let left_bar = |offset_px| PlacementInput {
+            bar_rect: bar,
+            strip_width: 102,
+            gap: 4,
+            side: WidgetSide::Left,
+            offset_px,
+            right_anchor: Some(1700),
+            obstacles: &[(12, 152)],
+            center_left: Some(900),
+            is_xaml: true,
+        };
+        let fallback_bar = |offset_px| PlacementInput {
+            bar_rect: bar,
+            strip_width: 102,
+            gap: 4,
+            side: WidgetSide::Left,
+            offset_px,
+            right_anchor: Some(1700),
+            obstacles: &[],
+            center_left: Some(12),
+            is_xaml: true,
+        };
+
+        let at_32 = resolve_placements(&[Some(left_bar(32)), Some(fallback_bar(32))]);
+        let at_16 = resolve_placements(&[Some(left_bar(16)), Some(fallback_bar(16))]);
+        assert_eq!(at_32, vec![Some((188, true)), Some((1594, false))]);
+        assert_eq!(at_16, vec![Some((172, true)), Some((1594, false))]);
+
+        let all_fallback_32 = resolve_placements(&[Some(fallback_bar(32))]);
+        let all_fallback_16 = resolve_placements(&[Some(fallback_bar(16))]);
+        assert_eq!(all_fallback_32, vec![Some((1562, false))]);
+        assert_eq!(all_fallback_16, vec![Some((1578, false))]);
     }
 
     #[test]
