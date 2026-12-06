@@ -11,7 +11,7 @@
 
 ## CLI Diagnostics Dispatch
 
-`crates/app/src/diagnostics.rs` parses `--dump` and `--capture` arguments (`parse`) and delegates to `batterysight_win::diagnostics`, returning exit code `0` (success), `1` (failure), or `2` (usage error).
+`crates/app/src/diagnostics.rs` parses `--dump` and `--capture` arguments (`command`) and delegates to `batterysight_win::diagnostics`, returning exit code `0` (success), `1` (failure), or `2` (usage error).
 
 ## CLI List Mode
 
@@ -41,7 +41,7 @@
 
 - **Threading**: the UI thread never blocks on disk, registry, UIA, or Explorer-blocking layout. Device runtime callbacks post `WM_APP_CHANGED`; disk/registry writes go to `Store`; the history window runs on its own thread; UIA and Win10 task-button narrowing run on windowless worker threads; the watchdog runs on a windowless thread.
 - **Re-entrancy rule**: Explorer-facing calls (`CreateWindowExW`/`DestroyWindow` on taskbar children, `SetWindowPos`, `UpdateLayeredWindow`, `Shell_NotifyIconW`) can synchronously dispatch sent messages like `TaskbarCreated`. Therefore:
-  1. External window messages and WinEvent callbacks never borrow `UI` state directly—they only post `WM_APP_*` messages (coalesced via `LAYOUT_PENDING`, `HOVER_PENDING`, `TIPS_PENDING`).
+  1. External window messages and WinEvent callbacks never borrow `UI` state directly—they only post `WM_APP_*` messages (coalesced via `LAYOUT_PENDING`, `HOVER_PENDING`, `TIPS_PENDING`). The sole exception is `WM_ENDSESSION` (when `wp.0 != 0`), which calls `exit()` directly to flush writes before Windows terminates the session; `exit()` checks `ui_busy()` and re-posts `WM_APP_EXIT` if `UI` is currently borrowed, otherwise takes `UI` out immediately and calls `Ui::exit`.
   2. Only `WM_APP_*` handlers borrow `UI` state; if already borrowed during a nested dispatch, the message is re-posted.
   3. No borrow is held across the menu's modal loop (`MENU_OPEN` suppresses hover cards while open).
 - **View building (`views`, `captions_for`, `distinguishing_word`)**: orders shown devices, hides excluded ones, marks offline grace devices with `×` (clearing stale low/charging styling), and generates compact 3-character uppercase disambiguation captions when multiple shown devices share a `DeviceKind` (falling back to last 3 letters or `1, 2, ...` ordinals on clashes).
@@ -124,7 +124,7 @@
 
 - `plot` extracts awake lines (`Line`, carrying in the last sample before the window start), bridges (`BridgeKind`: dashed sleep bridges within `BRIDGE_MAX_CHANGE` = 5% and dotted rising bridges for >5% rises across sleep/unobserved gaps indicating likely off-PC charging), and charging shaded spans; continues short unobserved restarts within `SHORT_GAP_MS` (5 min) and `BRIDGE_MAX_CHANGE`, and omits `provisional` wake readings.
 - `columns` downsamples to a bounded number of sub-pixel points per pixel column, collapsing sub-visible sleep bridges (`< MIN_BRIDGE_PX` = 3 px) into continuous lines, smoothing small per-column jitter (`<= COLUMN_JITTER` = 3%) to a mean while keeping larger swings, and widening multi-minute charging spans (`>= MIN_CHARGE_WIDEN_MS` = 60 s) to a minimum visible width before sorting and merging bands.
-- `paint` draws axes, shading, and grid with GDI (restoring DC state before deleting pens/brushes) and strokes antialiased lines via Direct2D (`dwrite::stroke`) with GDI fallback.
+- `paint` draws axes, shading, and grid with GDI (restoring DC state before deleting pens/brushes) and strokes antialiased lines via Direct2D (`Engine::stroke`) with GDI fallback.
 
 ## Widget Watchdog
 
@@ -132,7 +132,7 @@
 
 - The widget thread updates an atomic heartbeat (`beat`) on every message-loop turn and 500 ms timer; a windowless thread checks every 500 ms.
 - `Staleness` counts only gaps between on-time checks (`<= ON_TIME_GAP_MS`), so system sleep or thread starvation never causes false trips.
-- Trips if stale `> 1.5 s` while Explorer answers `WM_NULL` within 200 ms, or `> 5 s` unconditionally; flushes `Store`, best-effort removes any temporary notify icon, spawns `--tray-only --takeover`, and calls `ExitProcess(EXIT_CODE)`.
+- Trips if stale `> 1.5 s` while Explorer answers `WM_NULL` within 200 ms, or `> 5 s` unconditionally; flushes `Store`, best-effort removes any temporary notify icon, spawns `--tray-only --takeover`, and calls `ExitProcess(TRIPPED_EXIT_CODE)`.
 
 ## Screenshot Renderer
 

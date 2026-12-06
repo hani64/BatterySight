@@ -155,7 +155,7 @@ Every `unsafe` block, `unsafe fn`, and `unsafe impl` in BatterySight is audited 
 
 - **`now_ms`**: `GetTickCount64()` takes no pointers.
 - **`explorer_responsive`**: `FindWindowW` uses a static literal class name; `SendMessageTimeoutW` writes into a stack `usize` outliving the call.
-- **`trip`**: `ExitProcess(EXIT_CODE)` terminates the process immediately so a stalled widget thread releases Explorer's input queue.
+- **`trip`**: `ExitProcess(TRIPPED_EXIT_CODE)` terminates the process immediately so a stalled widget thread releases Explorer's input queue.
 
 ### `crates/app/src/ui/widget.rs`
 

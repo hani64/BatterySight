@@ -230,6 +230,22 @@ def parse_link_destination(raw: str) -> str:
     return text.split(None, 1)[0]
 
 
+def find_closing_backticks(line: str, start: int, ticks: int) -> int:
+    i = start
+    n = len(line)
+    while i < n:
+        if line[i] == "`":
+            run = 1
+            while i + run < n and line[i + run] == "`":
+                run += 1
+            if run == ticks:
+                return i
+            i += run
+            continue
+        i += 1
+    return -1
+
+
 def extract_inline_links(line: str) -> list[str]:
     out: list[str] = []
     i = 0
@@ -239,9 +255,10 @@ def extract_inline_links(line: str) -> list[str]:
             ticks = 1
             while i + ticks < n and line[i + ticks] == "`":
                 ticks += 1
-            close = line.find("`" * ticks, i + ticks)
+            close = find_closing_backticks(line, i + ticks, ticks)
             if close == -1:
-                break
+                i += ticks
+                continue
             i = close + ticks
             continue
         if line[i] == "\\":
@@ -273,14 +290,7 @@ def extract_inline_links(line: str) -> list[str]:
 def markdown_anchors(text: str) -> set[str]:
     anchors: set[str] = set()
     counts: dict[str, int] = {}
-    in_fence = False
-    for raw_line in text.splitlines():
-        stripped = raw_line.strip()
-        if stripped.startswith("```"):
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            continue
+    for _, raw_line in strip_fenced_blocks(text):
         m = re.match(r"^#{1,6}\s+(.+?)\s*$", raw_line)
         if m:
             base = heading_slug(m.group(1))
@@ -292,13 +302,27 @@ def markdown_anchors(text: str) -> set[str]:
 
 def strip_fenced_blocks(text: str) -> list[tuple[int, str]]:
     out: list[tuple[int, str]] = []
-    in_fence = False
+    fence_char: str | None = None
+    fence_len = 0
+    open_re = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
     for idx, line in enumerate(text.splitlines(), 1):
-        if line.strip().startswith("```"):
-            in_fence = not in_fence
-            continue
-        if not in_fence:
+        if fence_char is None:
+            m = open_re.match(line)
+            if m:
+                marker = m.group(1)
+                if marker[0] == "~" or "`" not in line[m.end() :]:
+                    fence_char = marker[0]
+                    fence_len = len(marker)
+                    continue
             out.append((idx, line))
+        else:
+            stripped = line.lstrip(" ")
+            indent = len(line) - len(stripped)
+            if indent <= 3:
+                trimmed = stripped.rstrip(" \t")
+                if len(trimmed) >= fence_len and set(trimmed) == {fence_char}:
+                    fence_char = None
+                    fence_len = 0
     return out
 
 
@@ -357,6 +381,9 @@ def main() -> int:
     root_resolved = ROOT.resolve()
     ref_def_re = re.compile(r"^\s{0,3}\[(?!\^)[^\]]+\]:\s*(.+?)\s*$")
 
+    docs_index = docs_dir / "README.md"
+    indexed_targets: set[Path] = set()
+
     def check_target(md_path: Path, rel: str, lineno: int, raw_target: str) -> None:
         target = parse_link_destination(raw_target)
         if not target or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target):
@@ -380,6 +407,8 @@ def main() -> int:
         if not resolved.exists():
             errors.append(f"{rel}:{lineno}: broken link {target}")
             return
+        if md_path.resolve() == docs_index.resolve():
+            indexed_targets.add(resolved)
         if anchor is not None and resolved.suffix.lower() == ".md":
             anchors = anchor_cache.setdefault(
                 resolved, markdown_anchors(resolved.read_text(encoding="utf-8"))
@@ -398,16 +427,14 @@ def main() -> int:
             for raw_target in extract_inline_links(line):
                 check_target(md_path, rel, lineno, raw_target)
 
-    docs_index = docs_dir / "README.md"
     if not docs_index.exists():
         errors.append("docs/README.md: missing documentation index")
     else:
-        index_text = docs_index.read_text(encoding="utf-8")
         for doc_file in doc_files:
             if doc_file == docs_index:
                 continue
             rel_from_docs = doc_file.relative_to(docs_dir).as_posix()
-            if f"({rel_from_docs})" not in index_text and f"({rel_from_docs}#" not in index_text:
+            if doc_file.resolve() not in indexed_targets:
                 errors.append(f"docs/README.md: missing link to {rel_from_docs}")
 
     combined_docs = "\n".join(p.read_text(encoding="utf-8") for p in doc_files)
