@@ -61,7 +61,7 @@ const CABLE_CAPS: Capabilities = Capabilities {
     query_wakes: false,
     audio: false,
     awake_signal: true,
-    charging: true,
+    charging: false,
     min_query_gap_ms: MIN_QUERY_GAP_MS,
 };
 
@@ -174,6 +174,7 @@ pub(super) struct SteelseriesMouseEngine {
     reply_until: Option<Ms>,
     registered: bool,
     online: bool,
+    asleep: bool,
 }
 
 impl SteelseriesMouseEngine {
@@ -267,6 +268,7 @@ impl SteelseriesMouseEngine {
             reply_until: None,
             registered: false,
             online: false,
+            asleep: false,
         })
     }
 
@@ -286,7 +288,9 @@ impl SteelseriesMouseEngine {
     }
 
     fn mark_asleep(&mut self) -> Vec<Action> {
+        self.arrival = None;
         self.reply_until = None;
+        self.asleep = true;
         let was_online = self.online;
         self.online = false;
         if self.registered && was_online {
@@ -298,6 +302,7 @@ impl SteelseriesMouseEngine {
 
     fn emit_reading(&mut self, percent: u8, charge: Charge, source: Source) -> Vec<Action> {
         self.online = true;
+        self.asleep = false;
         let registering = !self.registered;
         let update = DeviceUpdate {
             key: self.key.clone(),
@@ -364,9 +369,10 @@ impl SteelseriesMouseEngine {
                 0x01 => {
                     let was_online = self.online;
                     self.online = true;
-                    if !self.registered {
+                    self.asleep = false;
+                    if !self.registered && !was_online {
                         vec![Action::Connected(self.group_key.clone())]
-                    } else if !was_online {
+                    } else if self.registered && !was_online {
                         vec![
                             Action::Presence {
                                 key: self.key.clone(),
@@ -396,8 +402,12 @@ impl Engine for SteelseriesMouseEngine {
         self.group_key.clone()
     }
 
+    fn group_one_shots(&self) -> bool {
+        !self.registered && !self.asleep
+    }
+
     fn on_grant(&mut self, grant: &Grant, now: Ms) -> Vec<Action> {
-        let for_us = (!self.registered && grant.subject == self.group_key)
+        let for_us = (!self.registered && !self.asleep && grant.subject == self.group_key)
             || (self.registered && grant.subject == self.key);
         if !for_us || now > grant.expires_ms || grant.max_requests == 0 {
             return Vec::new();
@@ -420,6 +430,13 @@ impl Engine for SteelseriesMouseEngine {
             {
                 self.arrival = None;
                 self.request(grant.id, now)
+            }
+            Trigger::Connected if self.settle_until <= grant.expires_ms => {
+                self.arrival = Some(Arrival {
+                    grant: grant.id,
+                    expires: grant.expires_ms,
+                });
+                Vec::new()
             }
             _ => Vec::new(),
         }

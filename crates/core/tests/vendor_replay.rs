@@ -3838,4 +3838,192 @@ fn steelseries_mouse_steps_and_gen2_replay() {
     assert_eq!(snap[0].level, Some(Level::Percent(78)));
     assert_eq!(snap[0].charge, Charge::Charging);
     assert_eq!(snap[0].source, Source::Query);
+
+    let aerox3_early = HidGroup {
+        id: GroupId(12),
+        collections: vec![
+            Collection {
+                id: CMD,
+                vid: 0x1038,
+                pid: 0x1838,
+                usage_page: 0xFFC0,
+                usage: 0x0001,
+                interface: Some(3),
+                input_len: 65,
+                input_report_05: None,
+                output_len: 65,
+                feature_len: 0,
+                product: "SteelSeries Aerox 3 Wireless".to_string(),
+            },
+            Collection {
+                id: EVT,
+                vid: 0x1038,
+                pid: 0x1838,
+                usage_page: 0xFFC1,
+                usage: 0x0001,
+                interface: Some(4),
+                input_len: 65,
+                input_report_05: None,
+                output_len: 65,
+                feature_len: 0,
+                product: "SteelSeries Aerox 3 Wireless".to_string(),
+            },
+        ],
+    };
+    let mut expected_d2_early = vec![0u8; 65];
+    expected_d2_early[1] = 0xD2;
+
+    let mut early_sleep_hub = Hub::new(Catalog::builtin(), Policy::default());
+    assert!(
+        early_sleep_hub
+            .handle(HubInput::GroupArrived(aerox3_early.clone()), 0)
+            .is_empty()
+    );
+    let mut bc_sleep = vec![0u8; 65];
+    bc_sleep[1] = 0xBC;
+    bc_sleep[2] = 0x00;
+    assert!(
+        early_sleep_hub
+            .handle(
+                HubInput::Report {
+                    collection: EVT,
+                    origin: ReportOrigin::Input,
+                    bytes: bc_sleep.clone(),
+                },
+                50,
+            )
+            .is_empty()
+    );
+    assert!(early_sleep_hub.handle(HubInput::Tick, 100).is_empty());
+    assert!(
+        early_sleep_hub
+            .handle(HubInput::RefreshNow, 5_000)
+            .is_empty()
+    );
+
+    let mut early_wake_hub = Hub::new(Catalog::builtin(), Policy::default());
+    assert!(
+        early_wake_hub
+            .handle(HubInput::GroupArrived(aerox3_early), 0)
+            .is_empty()
+    );
+    assert!(
+        early_wake_hub
+            .handle(
+                HubInput::Report {
+                    collection: EVT,
+                    origin: ReportOrigin::Input,
+                    bytes: bc_sleep,
+                },
+                30,
+            )
+            .is_empty()
+    );
+    let mut bc_wake = vec![0u8; 65];
+    bc_wake[1] = 0xBC;
+    bc_wake[2] = 0x01;
+    assert!(
+        early_wake_hub
+            .handle(
+                HubInput::Report {
+                    collection: EVT,
+                    origin: ReportOrigin::Input,
+                    bytes: bc_wake,
+                },
+                60,
+            )
+            .is_empty()
+    );
+    assert_eq!(
+        early_wake_hub.handle(HubInput::Tick, 100),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: expected_d2_early.clone(),
+            deadline: None,
+            set_id: None,
+        }]
+    );
+
+    let aerox5 = HidGroup {
+        id: GroupId(13),
+        collections: vec![Collection {
+            id: CMD,
+            vid: 0x1038,
+            pid: 0x1852,
+            usage_page: 0xFFC0,
+            usage: 0x0001,
+            interface: Some(3),
+            input_len: 65,
+            input_report_05: None,
+            output_len: 65,
+            feature_len: 0,
+            product: "SteelSeries Aerox 5 Wireless".to_string(),
+        }],
+    };
+    let mut recover_hub = Hub::new(Catalog::builtin(), Policy::default());
+    assert!(
+        recover_hub
+            .handle(HubInput::GroupArrived(aerox5.clone()), 0)
+            .is_empty()
+    );
+    assert_eq!(
+        recover_hub.handle(HubInput::Tick, 100),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: expected_d2_early.clone(),
+            deadline: None,
+            set_id: None,
+        }]
+    );
+    assert!(recover_hub.handle(HubInput::Tick, 3_000).is_empty());
+    assert_eq!(
+        recover_hub.handle(HubInput::RefreshNow, 5_000),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: expected_d2_early.clone(),
+            deadline: None,
+            set_id: None,
+        }]
+    );
+
+    let mut asleep_40ff_hub = Hub::new(Catalog::builtin(), Policy::default());
+    assert!(
+        asleep_40ff_hub
+            .handle(HubInput::GroupArrived(aerox5), 0)
+            .is_empty()
+    );
+    assert_eq!(
+        asleep_40ff_hub.handle(HubInput::Tick, 100),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: expected_d2_early,
+            deadline: None,
+            set_id: None,
+        }]
+    );
+    let mut rx_asleep = vec![0u8; 65];
+    rx_asleep[1] = 0x40;
+    rx_asleep[2] = 0xFF;
+    assert!(
+        asleep_40ff_hub
+            .handle(
+                HubInput::Report {
+                    collection: CMD,
+                    origin: ReportOrigin::Input,
+                    bytes: rx_asleep,
+                },
+                120,
+            )
+            .is_empty()
+    );
+    assert!(
+        asleep_40ff_hub
+            .handle(HubInput::RefreshNow, 5_000)
+            .is_empty()
+    );
+    assert!(asleep_40ff_hub.handle(HubInput::Resume, 6_000).is_empty());
 }
