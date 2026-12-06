@@ -982,9 +982,7 @@ impl Hub {
         let (verification, catalog_name) = self.identity(slot, behind_receiver, wpid);
         let product = slot.product.clone();
 
-        let preserve_level_less_sample = slot.kind != EngineKind::Hidpp
-            && initial.level.is_none()
-            && initial.millivolts.is_none();
+        let preserve_level_less_sample = initial.level.is_none() && initial.millivolts.is_none();
 
         let groups = self.owners.entry(key.clone()).or_default();
         if groups.last().is_none_or(|owner| owner.group != gid) {
@@ -1813,7 +1811,8 @@ quirks = { query_wakes = true }
     }
 
     fn hidpp_group(id: u32, receiver: bool) -> HidGroup {
-        let mut group = group(id, 0x046D, 0xC547);
+        let pid = if receiver { 0xC547 } else { 0xC094 };
+        let mut group = group(id, 0x046D, pid);
         group.collections[0].output_len = 20;
         if !receiver {
             group.collections[0].product = "Fake USB Mouse".into();

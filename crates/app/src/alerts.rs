@@ -38,13 +38,14 @@ impl Alerts {
     pub fn check(&mut self, states: &[DeviceState], settings: &Settings) -> Vec<Alert> {
         let mut alerts = Vec::new();
         for s in states {
-            if self.seen.insert(s.key.clone(), s.updated_ms) == Some(s.updated_ms) {
-                continue;
-            }
+            let fresh = self.seen.insert(s.key.clone(), s.updated_ms) != Some(s.updated_ms);
             let armed = self.armed.entry(s.key.clone()).or_insert(true);
 
             if matches!(s.charge, Charge::Charging | Charge::Full) {
                 *armed = true;
+                continue;
+            }
+            if !fresh {
                 continue;
             }
             let Threshold::Percent(threshold) = settings.threshold(&s.key) else {
@@ -343,6 +344,16 @@ mod tests {
         assert_eq!(
             fired.iter().map(|a| a.text()).collect::<Vec<_>>(),
             ["Keyboard is at 12 %"]
+        );
+    }
+
+    #[test]
+    fn rearms_on_charging_even_when_updated_ms_is_unchanged() {
+        let mut alerts = Alerts::default();
+        let readings = [percent(12, 100), charging(12, 100), percent(11, 200)];
+        assert_eq!(
+            run(&mut alerts, &Settings::default(), &readings),
+            [Some(12), Some(11)]
         );
     }
 }
