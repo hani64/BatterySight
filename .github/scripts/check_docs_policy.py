@@ -323,11 +323,13 @@ def strip_code_blocks(text: str) -> list[tuple[int, str]]:
     in_indented = False
     indented_col = 4
     can_start_indented = True
-    list_cols: list[int] = []
+    in_paragraph = False
+    pending_empty = False
+    list_cols: list[tuple[int, str]] = []
     open_re = re.compile(r"^(`{3,}|~{3,})")
     heading_re = re.compile(r"^#{1,6}(?:[ \t]|$)")
     thematic_re = re.compile(r"^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$")
-    list_re = re.compile(r"^(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)")
+    list_re = re.compile(r"^(?:([-+*])|(\d{1,9})([.)]))(?:[ \t]+|$)")
     for idx, line in enumerate(text.splitlines(), 1):
         indent, pos = leading_columns(line)
         rest = line[pos:]
@@ -336,6 +338,7 @@ def strip_code_blocks(text: str) -> list[tuple[int, str]]:
                 fence_char = None
                 fence_len = 0
                 can_start_indented = True
+                in_paragraph = False
             else:
                 if indent <= fence_base + 3:
                     trimmed = rest.rstrip(" \t")
@@ -343,20 +346,28 @@ def strip_code_blocks(text: str) -> list[tuple[int, str]]:
                         fence_char = None
                         fence_len = 0
                         can_start_indented = True
+                        in_paragraph = False
                 continue
         if not rest:
+            if pending_empty and list_cols:
+                list_cols.pop()
+            pending_empty = False
             can_start_indented = True
+            in_paragraph = False
             continue
+        pending_empty = False
         if in_indented:
             if indent >= indented_col:
                 continue
             in_indented = False
-        while list_cols and indent < list_cols[-1]:
-            list_cols.pop()
-        base_col = list_cols[-1] if list_cols else 0
+        last_popped_kind: str | None = None
+        while list_cols and indent < list_cols[-1][0]:
+            last_popped_kind = list_cols.pop()[1]
+        base_col = list_cols[-1][0] if list_cols else 0
         if can_start_indented and indent - base_col >= 4:
             in_indented = True
             indented_col = base_col + 4
+            in_paragraph = False
             continue
         if indent - base_col <= 3:
             m = open_re.match(rest)
@@ -367,25 +378,38 @@ def strip_code_blocks(text: str) -> list[tuple[int, str]]:
                     fence_len = len(marker)
                     fence_base = base_col
                     can_start_indented = False
+                    in_paragraph = False
                     continue
         out.append((idx, line))
         cur_col = indent
         cur_rest = rest
         matched_list = False
+        interrupting = in_paragraph
         while cur_col - base_col <= 3:
             if thematic_re.match(cur_rest):
                 break
             lm = list_re.match(cur_rest)
             if not lm:
                 break
-            matched_list = True
             marker_text = lm.group(0).rstrip(" \t")
-            after_marker = cur_col + len(marker_text)
             ws_text = lm.group(0)[len(marker_text) :]
-            if not ws_text or lm.end() == len(cur_rest):
+            is_empty = not ws_text or lm.end() == len(cur_rest)
+            bullet, digits, delim = lm.group(1), lm.group(2), lm.group(3)
+            kind = bullet if bullet is not None else delim
+            if interrupting and kind != last_popped_kind:
+                if is_empty:
+                    break
+                if digits is not None and int(digits) != 1:
+                    break
+            matched_list = True
+            interrupting = False
+            last_popped_kind = None
+            after_marker = cur_col + len(marker_text)
+            if is_empty:
                 content_col = after_marker + 1
-                list_cols.append(content_col)
+                list_cols.append((content_col, kind))
                 base_col = content_col
+                pending_empty = True
                 cur_rest = ""
                 break
             ws_col = after_marker
@@ -397,7 +421,7 @@ def strip_code_blocks(text: str) -> list[tuple[int, str]]:
             ws_width = ws_col - after_marker
             if ws_width >= 5:
                 content_col = after_marker + 1
-                list_cols.append(content_col)
+                list_cols.append((content_col, kind))
                 base_col = content_col
                 out.pop()
                 in_indented = True
@@ -405,7 +429,7 @@ def strip_code_blocks(text: str) -> list[tuple[int, str]]:
                 cur_rest = ""
                 break
             content_col = ws_col
-            list_cols.append(content_col)
+            list_cols.append((content_col, kind))
             base_col = content_col
             cur_col = content_col
             cur_rest = cur_rest[lm.end() :]
@@ -419,15 +443,20 @@ def strip_code_blocks(text: str) -> list[tuple[int, str]]:
                     fence_len = len(marker)
                     fence_base = base_col
                     can_start_indented = False
+                    in_paragraph = False
                     continue
         if in_indented:
             can_start_indented = False
+            in_paragraph = False
         elif matched_list and not cur_rest:
             can_start_indented = True
+            in_paragraph = False
         else:
-            can_start_indented = cur_col - base_col <= 3 and bool(
+            block_boundary = cur_col - base_col <= 3 and bool(
                 heading_re.match(cur_rest) or thematic_re.match(cur_rest)
             )
+            can_start_indented = block_boundary
+            in_paragraph = not block_boundary
     return out
 
 
