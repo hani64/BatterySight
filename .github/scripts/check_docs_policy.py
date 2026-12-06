@@ -325,11 +325,21 @@ def strip_code_blocks(text: str) -> list[tuple[int, str]]:
     can_start_indented = True
     in_paragraph = False
     pending_empty = False
-    list_cols: list[tuple[int, str]] = []
+    list_cols: list[int] = []
     open_re = re.compile(r"^(`{3,}|~{3,})")
     heading_re = re.compile(r"^#{1,6}(?:[ \t]|$)")
+    setext_re = re.compile(r"^(?:=+|-+)[ \t]*$")
     thematic_re = re.compile(r"^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$")
     list_re = re.compile(r"^(?:([-+*])|(\d{1,9})([.)]))(?:[ \t]+|$)")
+
+    def opens_fence(col: int, base: int, s: str) -> re.Match[str] | None:
+        if col - base > 3:
+            return None
+        m = open_re.match(s)
+        if m and (m.group(1)[0] == "~" or "`" not in s[m.end() :]):
+            return m
+        return None
+
     for idx, line in enumerate(text.splitlines(), 1):
         indent, pos = leading_columns(line)
         rest = line[pos:]
@@ -360,31 +370,52 @@ def strip_code_blocks(text: str) -> list[tuple[int, str]]:
             if indent >= indented_col:
                 continue
             in_indented = False
-        last_popped_kind: str | None = None
-        while list_cols and indent < list_cols[-1][0]:
-            last_popped_kind = list_cols.pop()[1]
-        base_col = list_cols[-1][0] if list_cols else 0
+        if in_paragraph and list_cols and indent < list_cols[-1]:
+            outer_base = 0
+            for c in list_cols:
+                if indent < c:
+                    break
+                outer_base = c
+            starts_block = indent - outer_base <= 3 and (
+                opens_fence(indent, outer_base, rest) is not None
+                or bool(heading_re.match(rest))
+                or bool(thematic_re.match(rest))
+                or bool(list_re.match(rest))
+                or rest.startswith(">")
+            )
+            if not starts_block:
+                out.append((idx, line))
+                can_start_indented = False
+                continue
+        popped_any = False
+        while list_cols and indent < list_cols[-1]:
+            list_cols.pop()
+            popped_any = True
+        base_col = list_cols[-1] if list_cols else 0
         if can_start_indented and indent - base_col >= 4:
             in_indented = True
             indented_col = base_col + 4
             in_paragraph = False
             continue
-        if indent - base_col <= 3:
-            m = open_re.match(rest)
-            if m:
-                marker = m.group(1)
-                if marker[0] == "~" or "`" not in rest[m.end() :]:
-                    fence_char = marker[0]
-                    fence_len = len(marker)
-                    fence_base = base_col
-                    can_start_indented = False
-                    in_paragraph = False
-                    continue
+        m = opens_fence(indent, base_col, rest)
+        if m is not None:
+            marker = m.group(1)
+            fence_char = marker[0]
+            fence_len = len(marker)
+            fence_base = base_col
+            can_start_indented = False
+            in_paragraph = False
+            continue
+        if in_paragraph and not popped_any and indent - base_col <= 3 and setext_re.match(rest):
+            out.append((idx, line))
+            can_start_indented = True
+            in_paragraph = False
+            continue
         out.append((idx, line))
         cur_col = indent
         cur_rest = rest
         matched_list = False
-        interrupting = in_paragraph
+        interrupting = in_paragraph and not popped_any
         while cur_col - base_col <= 3:
             if thematic_re.match(cur_rest):
                 break
@@ -394,20 +425,18 @@ def strip_code_blocks(text: str) -> list[tuple[int, str]]:
             marker_text = lm.group(0).rstrip(" \t")
             ws_text = lm.group(0)[len(marker_text) :]
             is_empty = not ws_text or lm.end() == len(cur_rest)
-            bullet, digits, delim = lm.group(1), lm.group(2), lm.group(3)
-            kind = bullet if bullet is not None else delim
-            if interrupting and kind != last_popped_kind:
+            digits = lm.group(2)
+            if interrupting:
                 if is_empty:
                     break
                 if digits is not None and int(digits) != 1:
                     break
             matched_list = True
             interrupting = False
-            last_popped_kind = None
             after_marker = cur_col + len(marker_text)
             if is_empty:
                 content_col = after_marker + 1
-                list_cols.append((content_col, kind))
+                list_cols.append(content_col)
                 base_col = content_col
                 pending_empty = True
                 cur_rest = ""
@@ -421,7 +450,7 @@ def strip_code_blocks(text: str) -> list[tuple[int, str]]:
             ws_width = ws_col - after_marker
             if ws_width >= 5:
                 content_col = after_marker + 1
-                list_cols.append((content_col, kind))
+                list_cols.append(content_col)
                 base_col = content_col
                 out.pop()
                 in_indented = True
@@ -429,22 +458,21 @@ def strip_code_blocks(text: str) -> list[tuple[int, str]]:
                 cur_rest = ""
                 break
             content_col = ws_col
-            list_cols.append((content_col, kind))
+            list_cols.append(content_col)
             base_col = content_col
             cur_col = content_col
             cur_rest = cur_rest[lm.end() :]
         if matched_list and not in_indented and cur_rest:
-            m = open_re.match(cur_rest)
-            if m:
+            m = opens_fence(cur_col, base_col, cur_rest)
+            if m is not None:
                 marker = m.group(1)
-                if marker[0] == "~" or "`" not in cur_rest[m.end() :]:
-                    out.pop()
-                    fence_char = marker[0]
-                    fence_len = len(marker)
-                    fence_base = base_col
-                    can_start_indented = False
-                    in_paragraph = False
-                    continue
+                out.pop()
+                fence_char = marker[0]
+                fence_len = len(marker)
+                fence_base = base_col
+                can_start_indented = False
+                in_paragraph = False
+                continue
         if in_indented:
             can_start_indented = False
             in_paragraph = False
