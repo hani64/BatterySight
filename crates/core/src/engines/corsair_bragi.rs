@@ -413,6 +413,7 @@ impl CorsairBragiEngine {
                     return Vec::new();
                 };
                 if self.registered {
+                    self.pending_charge = None;
                     self.emit_reading(None, Some(charge), Source::Push)
                 } else {
                     self.pending_charge = Some(charge);
@@ -427,6 +428,10 @@ impl CorsairBragiEngine {
 impl Engine for CorsairBragiEngine {
     fn group_key(&self) -> DeviceKey {
         self.group_key.clone()
+    }
+
+    fn audio_discovery_gap_ms(&self) -> Option<Ms> {
+        (self.mode == CorsairBragiMode::ReceiverSlot1).then_some(MIN_QUERY_GAP_MS)
     }
 
     fn on_grant(&mut self, grant: &Grant, now: Ms) -> Vec<Action> {
