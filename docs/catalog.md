@@ -12,7 +12,7 @@ Each `[[device]]` row declares:
   - `pids`: Direct USB product IDs (the device itself on cable, or a dedicated single-device dongle/base station).
   - `wpids`: Wireless product IDs reported by a receiver for a paired slot; a receiver's own USB PID never identifies paired devices.
 - `kind`: `mouse`, `keyboard`, `headset`, `speaker`, `controller`, or `other`.
-- `engine`: Protocol engine (`hidpp`, `steelseries`, `steelseries-mouse`, `hyperx`, `hyperx-legacy`, `rapoo`, `sonix`, `corsair-void`, `compx17`, `sony-headset`, `evision1a`).
+- `engine`: Protocol engine (`hidpp`, `steelseries`, `steelseries-mouse`, `hyperx`, `hyperx-legacy`, `rapoo`, `sonix`, `corsair-void`, `corsair-bragi`, `compx17`, `sony-headset`, `evision1a`).
 - `status`: `hardware-tested`, `source-verified`, or `community-tested`. `generic` is rejected in catalog files (`parse_status`) because it is runtime-only for uncataloged family matches.
 - `source`: Mandatory non-empty verification evidence (`CatalogError::EmptySource`).
 - `receive` / `send`: Optional `CollectionSelector` tables (`usage_page`, `usage`, `interface`, `input_len`, `output_len`, `feature_len`, `product`). All specified fields must match the same HID top-level collection. `product` is an ASCII case-insensitive substring of the OS-cached PnP product name (never a HID string request).
@@ -26,6 +26,7 @@ Each `[[device]]` row declares:
   - `evision`: `EvisionForm` request framing (`vgn` `04 00 00 1A 06`, `atk` `04 01 00 1A 00`).
   - `steelseries_mouse`: `SteelseriesMouseReport` transport and encoding (`steps-receiver`, `steps-cable`, `gen2-receiver`, `gen2-cable`).
   - `hyperx_legacy`: `HyperxLegacyReport` protocol variant (`hp-06ffbb`, `ngenuity2-receiver`, `ngenuity2-cable`).
+  - `corsair_bragi`: `CorsairBragiMode` transport and Bragi route (`receiver-slot1`, `cable-direct`, `cable-slot1`).
 
 `[[family]]` entries grant engine coverage for all devices of a vendor (`vid`) without a specific `[[device]]` entry (currently Logitech HID++ only).
 
@@ -89,3 +90,7 @@ Each `[[device]]` row declares:
 ### HyperX Legacy (`crates/core/catalog/hyperx_legacy.toml`)
 
 - HP `06 FF BB` wireless headsets (`03F0:0696/018B` Cloud II Wireless HP on `FF90:0303` interface 0, `03F0:0D93` Cloud Stinger 2 Wireless on `FF90:0303` interface 3), and NGENUITY2 legacy wireless mice (`0951:16E1` Pulsefire Dart receiver and `03F0:028E/048E` Pulsefire Haste Wireless on `FF00:0001` interface 2; `0951:16E2` Pulsefire Dart cable on `FF13:0001` interface 1; `engine = "hyperx-legacy"`).
+
+### Corsair Bragi (`crates/core/catalog/corsair_bragi.toml`)
+
+- Corsair Bragi wireless headsets (`0x1B1C`, `engine = "corsair-bragi"`) on `FF42:0001` (64-byte reports `0x02` out / `0x01` in): Virtuoso RGB Wireless XT (`0A64`/`0A62`), Virtuoso RGB Wireless SE (`0A3E`/`0A3D`/`0A40`), HS80 RGB Wireless (`0A6B`/`0A69`) on interface 3, and Void Wireless V2 (`2A08`), Virtuoso MAX (`2A02`), HS80 MAX (`0A97`) on interface 4.
