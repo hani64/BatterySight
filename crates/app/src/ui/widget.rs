@@ -4,7 +4,7 @@ use std::thread;
 use std::time::Duration;
 
 use batterysight_core::model::DeviceKey;
-use batterysight_core::settings::MonitorChoice;
+use batterysight_core::settings::{MonitorChoice, WidgetSide};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR,
@@ -60,6 +60,8 @@ pub struct Widgets {
     narrower: Option<Narrower>,
 
     monitors: MonitorChoice,
+    side: WidgetSide,
+    offset: u16,
 }
 
 struct Widget {
@@ -85,6 +87,8 @@ struct Parts {
     clock: Option<i32>,
 
     widgets: Option<(i32, i32)>,
+
+    center_left: Option<i32>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -106,8 +110,13 @@ struct Painted {
     size: SIZE,
 }
 
+struct UiaRequest {
+    bars: Vec<(isize, bool)>,
+    side: WidgetSide,
+}
+
 struct Uia {
-    requests: Sender<Vec<(isize, bool)>>,
+    requests: Sender<UiaRequest>,
     results: Receiver<Vec<Parts>>,
 }
 
@@ -120,6 +129,8 @@ impl Widgets {
         views: &[DeviceView],
         light: bool,
         monitors: &MonitorChoice,
+        side: WidgetSide,
+        offset: u16,
     ) -> Result<Widgets, CreateFailed> {
         let mut widgets = Widgets {
             widgets: Vec::new(),
@@ -129,6 +140,8 @@ impl Widgets {
             uia: None,
             narrower: None,
             monitors: monitors.clone(),
+            side,
+            offset,
         };
         widgets.arrange(views, light)?;
         Ok(widgets)
@@ -145,18 +158,32 @@ impl Widgets {
         views: &[DeviceView],
         light: bool,
         monitors: &MonitorChoice,
+        side: WidgetSide,
+        offset: u16,
     ) -> Result<(), CreateFailed> {
         if self.monitors != *monitors {
             self.monitors = monitors.clone();
         }
-        self.arrange(views, light)
+        let side_changed = self.side != side;
+        self.side = side;
+        self.offset = offset;
+        self.arrange(views, light)?;
+        if side_changed {
+            self.ask_uia();
+        }
+        Ok(())
     }
 
     fn arrange(&mut self, views: &[DeviceView], light: bool) -> Result<(), CreateFailed> {
         self.hook_taskbars();
         let parts = &self.parts;
+        let side = self.side;
         let bars = select(&taskbars(), &self.monitors, monitor_device, |bar| {
-            anchor_x(bar, parts, window_rect(bar)).is_some()
+            let bar_rect = window_rect(bar);
+            anchor_x(bar, parts, bar_rect).is_some()
+                || (side == WidgetSide::Left
+                    && is_xaml(bar)
+                    && center_left_x(bar, parts, bar_rect).is_some())
         });
         self.widgets.retain_mut(|w| {
             let alive =
@@ -196,7 +223,19 @@ impl Widgets {
             if let Some(p) = w.painted {
                 let anchor = anchor_x(w.bar, &self.parts, bar_rect);
                 let obstacles = obstacles(w.bar, &self.parts, bar_rect);
-                position(w, anchor, &obstacles, p, &mut self.narrower);
+                let center_left = center_left_x(w.bar, &self.parts, bar_rect);
+                let placement = PlacementInput {
+                    bar_rect,
+                    strip_width: p.size.cx,
+                    gap: 4 * p.dpi as i32 / 96,
+                    side: self.side,
+                    offset_px: i32::from(self.offset) * p.dpi as i32 / 96,
+                    right_anchor: anchor,
+                    obstacles: &obstacles,
+                    center_left,
+                    is_xaml: is_xaml(w.bar),
+                };
+                position(w, &placement, p, &mut self.narrower);
             }
         }
         if ask_uia {
@@ -296,7 +335,13 @@ impl Widgets {
             self.uia = spawn_uia();
         }
         if let Some(uia) = &self.uia
-            && uia.requests.send(bars).is_err()
+            && uia
+                .requests
+                .send(UiaRequest {
+                    bars,
+                    side: self.side,
+                })
+                .is_err()
         {
             self.uia = None;
         }
@@ -554,15 +599,58 @@ fn paint(w: &mut Widget, views: &[DeviceView], dpi: u32, height: i32, light: boo
     }
 }
 
+struct PlacementInput<'a> {
+    bar_rect: RECT,
+    strip_width: i32,
+    gap: i32,
+    side: WidgetSide,
+    offset_px: i32,
+    right_anchor: Option<i32>,
+    obstacles: &'a [(i32, i32)],
+    center_left: Option<i32>,
+    is_xaml: bool,
+}
+
+fn place_widget(input: &PlacementInput<'_>) -> Option<(i32, bool)> {
+    let bar_width = input.bar_rect.right - input.bar_rect.left;
+    let rtl_tray = input
+        .right_anchor
+        .is_some_and(|a| a < input.bar_rect.left + bar_width / 2);
+    if input.side == WidgetSide::Left
+        && input.is_xaml
+        && !rtl_tray
+        && let Some(limit) = input.center_left
+    {
+        let natural = step_past_right(
+            input.bar_rect.left + input.gap,
+            input.strip_width,
+            input.gap,
+            input.obstacles,
+        );
+        let max_left = limit - input.gap - input.strip_width;
+        if natural <= max_left {
+            let left = natural.saturating_add(input.offset_px).min(max_left);
+            return Some((left, true));
+        }
+    }
+    let anchor = input.right_anchor?;
+    let natural_right = step_past(anchor, input.strip_width + input.gap, input.obstacles);
+    let target_right = natural_right.saturating_sub(input.offset_px);
+    let stepped_right = step_past(target_right, input.strip_width + input.gap, input.obstacles);
+    let min_left = input.bar_rect.left + input.gap;
+    let max_left = (natural_right - input.strip_width - input.gap).max(min_left);
+    let left = (stepped_right - input.strip_width - input.gap).clamp(min_left, max_left);
+    Some((left, false))
+}
+
 fn position(
     w: &mut Widget,
-    anchor: Option<i32>,
-    obstacles: &[(i32, i32)],
+    placement: &PlacementInput<'_>,
     p: Painted,
     narrower: &mut Option<Narrower>,
 ) {
     let shown = style_visible(w.hwnd);
-    let Some(anchor) = anchor else {
+    let Some((screen_left, on_left)) = place_widget(placement) else {
         if shown {
             let _ = unsafe {
                 SetWindowPos(
@@ -580,16 +668,17 @@ fn position(
         restore_task_buttons(w);
         return;
     };
-    let gap = 4 * p.dpi as i32 / 96;
     let mut point = POINT {
-        x: step_past(anchor, p.size.cx + gap, obstacles),
-        y: window_rect(w.bar).top,
+        x: screen_left,
+        y: placement.bar_rect.top,
     };
 
     let _ = unsafe { ScreenToClient(w.bar, &mut point) };
-    let left = point.x - p.size.cx - gap;
-    if w.primary {
+    let left = point.x;
+    if w.primary && !on_left {
         narrow_task_buttons(w, left, narrower);
+    } else {
+        restore_task_buttons(w);
     }
 
     let covered = unsafe { GetWindow(w.hwnd, GW_HWNDPREV) }.is_ok();
@@ -624,6 +713,19 @@ fn step_past(anchor: i32, width: i32, obstacles: &[(i32, i32)]) -> i32 {
         .min()
     {
         edge = left;
+    }
+    edge
+}
+
+fn step_past_right(start: i32, width: i32, gap: i32, obstacles: &[(i32, i32)]) -> i32 {
+    let mut edge = start;
+    while let Some(right) = obstacles
+        .iter()
+        .filter(|&&(l, r)| l < r && r + gap > edge && l < edge + width)
+        .map(|&(_, r)| r + gap)
+        .max()
+    {
+        edge = right;
     }
     edge
 }
@@ -842,6 +944,14 @@ fn anchor_x(bar: HWND, parts: &[Parts], bar_rect: RECT) -> Option<i32> {
         .map(|offset| bar_rect.left + offset)
 }
 
+fn center_left_x(bar: HWND, parts: &[Parts], bar_rect: RECT) -> Option<i32> {
+    parts
+        .iter()
+        .find(|p| p.bar == bar.0 as isize)
+        .and_then(|p| p.center_left)
+        .map(|offset| bar_rect.left + offset)
+}
+
 fn obstacles(bar: HWND, parts: &[Parts], bar_rect: RECT) -> Vec<(i32, i32)> {
     let feeds = FEEDS_CLASSES
         .iter()
@@ -879,7 +989,7 @@ fn spawn_uia() -> Option<Uia> {
     Some(Uia { requests, results })
 }
 
-fn uia_thread(requests: &Receiver<Vec<(isize, bool)>>, results: &Sender<Vec<Parts>>) {
+fn uia_thread(requests: &Receiver<UiaRequest>, results: &Sender<Vec<Parts>>) {
     if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
         return;
     }
@@ -888,7 +998,7 @@ fn uia_thread(requests: &Receiver<Vec<(isize, bool)>>, results: &Sender<Vec<Part
     unsafe { CoUninitialize() };
 }
 
-fn serve_parts(requests: &Receiver<Vec<(isize, bool)>>, results: &Sender<Vec<Parts>>) {
+fn serve_parts(requests: &Receiver<UiaRequest>, results: &Sender<Vec<Parts>>) {
     let Ok(uia) = (unsafe {
         CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
     }) else {
@@ -899,6 +1009,7 @@ fn serve_parts(requests: &Receiver<Vec<(isize, bool)>>, results: &Sender<Vec<Par
         return;
     };
     let mut bars = Vec::new();
+    let mut side = WidgetSide::Right;
     let mut found: Vec<Found> = Vec::new();
     let mut sent: Option<Vec<Parts>> = None;
     let mut tries = 0;
@@ -906,7 +1017,7 @@ fn serve_parts(requests: &Receiver<Vec<(isize, bool)>>, results: &Sender<Vec<Par
         let retry = found.iter().any(|f| f.clock_missing) && tries < CLOCK_RETRIES;
         let wait = if retry {
             Some(CLOCK_RETRY)
-        } else if found.iter().any(Found::beside_tray) {
+        } else if found.iter().any(|f| f.polls_widgets(side)) {
             Some(WIDGETS_POLL)
         } else {
             None
@@ -924,7 +1035,9 @@ fn serve_parts(requests: &Receiver<Vec<(isize, bool)>>, results: &Sender<Vec<Par
         };
         let answer = asked.is_some();
         if let Some(asked) = asked {
-            bars = requests.try_iter().last().unwrap_or(asked);
+            let latest = requests.try_iter().last().unwrap_or(asked);
+            bars = latest.bars;
+            side = latest.side;
             tries = 0;
             found = look_up(&uia, &all, &bars);
         } else if retry {
@@ -955,11 +1068,11 @@ struct Found {
 }
 
 impl Found {
-    fn beside_tray(&self) -> bool {
+    fn polls_widgets(&self, side: WidgetSide) -> bool {
         let bar = window_rect(HWND(self.parts.bar as *mut c_void));
         self.parts
             .widgets
-            .is_some_and(|(left, _)| beside_tray(left, bar.right - bar.left))
+            .is_some_and(|(left, _)| polls_widgets(left, bar.right - bar.left, side))
     }
 
     fn read_widgets_again(&mut self, uia: &IUIAutomation, all: &IUIAutomationCondition) {
@@ -984,6 +1097,17 @@ fn beside_tray(left: i32, bar_width: i32) -> bool {
     left > bar_width / 2
 }
 
+fn polls_widgets(left: i32, bar_width: i32, side: WidgetSide) -> bool {
+    match side {
+        WidgetSide::Right => beside_tray(left, bar_width),
+        WidgetSide::Left => !beside_tray(left, bar_width),
+    }
+}
+
+fn is_center_button(id: &str) -> bool {
+    matches!(id, "StartButton" | "SearchButton" | "TaskViewButton") || id.starts_with("Appid:")
+}
+
 fn within(r: &RECT, bar: &RECT) -> bool {
     r.right > r.left && r.left >= bar.left && r.right <= bar.right
 }
@@ -999,6 +1123,7 @@ fn look_up(
             let bar_rect = window_rect(hwnd);
             let mut clock: Option<i32> = None;
             let mut button = None;
+            let mut center_left: Option<i32> = None;
 
             unsafe {
                 if let Ok(found) = uia
@@ -1011,8 +1136,11 @@ fn look_up(
                         let Ok(id) = el.CurrentAutomationId() else {
                             continue;
                         };
-                        let wanted = (id == "SystemTrayIcon" && !primary)
-                            || (id == "WidgetsButton" && button.is_none());
+                        let id_text = id.to_string();
+                        let is_clock = id_text == "SystemTrayIcon" && !primary;
+                        let is_widgets = id_text == "WidgetsButton" && button.is_none();
+                        let is_center = is_center_button(&id_text);
+                        let wanted = is_clock || is_widgets || is_center;
                         let Some(r) = wanted
                             .then(|| el.CurrentBoundingRectangle().ok())
                             .flatten()
@@ -1020,10 +1148,12 @@ fn look_up(
                         else {
                             continue;
                         };
-                        if id == "WidgetsButton" {
+                        if is_widgets {
                             button = Some((el, r));
-                        } else {
+                        } else if is_clock {
                             clock = Some(clock.map_or(r.left, |c| c.min(r.left)));
+                        } else if is_center {
+                            center_left = Some(center_left.map_or(r.left, |c| c.min(r.left)));
                         }
                     }
                 }
@@ -1035,6 +1165,7 @@ fn look_up(
                     widgets: button
                         .as_ref()
                         .map(|(_, r)| (r.left - bar_rect.left, r.right - bar_rect.left)),
+                    center_left: center_left.map(|x| x - bar_rect.left),
                 },
                 primary,
                 clock_missing: !primary && clock.is_none(),
@@ -1258,6 +1389,137 @@ mod tests {
 
         assert!(!beside_tray(12, 2560));
         assert!(!beside_tray(1280, 2560));
+
+        assert!(polls_widgets(2101, 2560, WidgetSide::Right));
+        assert!(!polls_widgets(12, 2560, WidgetSide::Right));
+        assert!(polls_widgets(12, 2560, WidgetSide::Left));
+        assert!(!polls_widgets(2101, 2560, WidgetSide::Left));
+    }
+
+    #[test]
+    fn place_widget_right_with_offset_and_clamping() {
+        let bar = RECT {
+            left: 0,
+            top: 1392,
+            right: 2560,
+            bottom: 1440,
+        };
+        let input = PlacementInput {
+            bar_rect: bar,
+            strip_width: 102,
+            gap: 4,
+            side: WidgetSide::Right,
+            offset_px: 0,
+            right_anchor: Some(TRAY),
+            obstacles: &[],
+            center_left: Some(900),
+            is_xaml: true,
+        };
+        assert_eq!(place_widget(&input), Some((2181, false)));
+
+        let nudged = PlacementInput {
+            offset_px: 32,
+            ..input
+        };
+        assert_eq!(place_widget(&nudged), Some((2149, false)));
+
+        let huge_offset = PlacementInput {
+            offset_px: 5000,
+            ..input
+        };
+        assert_eq!(place_widget(&huge_offset), Some((4, false)));
+
+        let with_weather = PlacementInput {
+            obstacles: &[WEATHER],
+            offset_px: 16,
+            ..input
+        };
+        assert_eq!(place_widget(&with_weather), Some((1979, false)));
+    }
+
+    #[test]
+    fn place_widget_left_on_centered_win11_taskbar() {
+        let bar = RECT {
+            left: 0,
+            top: 1392,
+            right: 2560,
+            bottom: 1440,
+        };
+        let input = PlacementInput {
+            bar_rect: bar,
+            strip_width: 102,
+            gap: 4,
+            side: WidgetSide::Left,
+            offset_px: 0,
+            right_anchor: Some(TRAY),
+            obstacles: &[(12, 152)],
+            center_left: Some(900),
+            is_xaml: true,
+        };
+        assert_eq!(place_widget(&input), Some((156, true)));
+
+        let nudged = PlacementInput {
+            offset_px: 40,
+            ..input
+        };
+        assert_eq!(place_widget(&nudged), Some((196, true)));
+
+        let clamped_before_center = PlacementInput {
+            offset_px: 2000,
+            ..input
+        };
+        assert_eq!(place_widget(&clamped_before_center), Some((794, true)));
+
+        let no_widgets_btn = PlacementInput {
+            obstacles: &[],
+            ..input
+        };
+        assert_eq!(place_widget(&no_widgets_btn), Some((4, true)));
+    }
+
+    #[test]
+    fn place_widget_left_falls_back_when_no_room_or_win10_or_rtl() {
+        let bar = RECT {
+            left: 0,
+            top: 1392,
+            right: 2560,
+            bottom: 1440,
+        };
+        let left_aligned = PlacementInput {
+            bar_rect: bar,
+            strip_width: 102,
+            gap: 4,
+            side: WidgetSide::Left,
+            offset_px: 0,
+            right_anchor: Some(TRAY),
+            obstacles: &[],
+            center_left: Some(12),
+            is_xaml: true,
+        };
+        assert_eq!(place_widget(&left_aligned), Some((2181, false)));
+
+        let win10 = PlacementInput {
+            center_left: Some(900),
+            is_xaml: false,
+            ..left_aligned
+        };
+        assert_eq!(place_widget(&win10), Some((2181, false)));
+
+        let crowded = PlacementInput {
+            obstacles: &[(12, 152)],
+            center_left: Some(250),
+            is_xaml: true,
+            ..left_aligned
+        };
+        assert_eq!(place_widget(&crowded), Some((2181, false)));
+
+        let rtl = PlacementInput {
+            right_anchor: Some(200),
+            center_left: Some(900),
+            is_xaml: true,
+            ..left_aligned
+        };
+        assert_eq!(place_widget(&rtl), Some((94, false)));
     }
 
     #[test]

@@ -1,7 +1,8 @@
 use batterysight_core::model::{DeviceKey, DeviceState};
 use batterysight_core::scheduler::DEFAULT_INTERVAL_MS;
 use batterysight_core::settings::{
-    DisplayMode, INTERVAL_MAX_MIN, MonitorChoice, Settings, Threshold,
+    DisplayMode, INTERVAL_MAX_MIN, MonitorChoice, Settings, Threshold, WIDGET_OFFSET_MAX,
+    WIDGET_OFFSET_STEP, WidgetSide,
 };
 use batterysight_core::time::Ms;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
@@ -61,6 +62,10 @@ pub enum MenuCommand {
     Interval(DeviceKey, u16),
     History,
     ShowOn(MonitorChoice),
+    WidgetSide(WidgetSide),
+    NudgeWidgetLeft,
+    NudgeWidgetRight,
+    ResetWidgetOffset,
     ShowAs(DisplayMode),
     Autostart(bool),
     Refresh,
@@ -122,6 +127,10 @@ impl Model {
             items: b.monitors(&settings.monitors, monitors),
         });
         items.push(Item::Submenu {
+            label: "Taskbar position".into(),
+            items: b.position(settings.widget_side, settings.widget_offset),
+        });
+        items.push(Item::Submenu {
             label: "Show as".into(),
             items: b.display(settings.display, fallback),
         });
@@ -173,6 +182,15 @@ pub fn change(settings: &mut Settings, command: &MenuCommand, shown: &[DeviceKey
         }
         MenuCommand::Interval(key, minutes) => settings.set_interval(key, *minutes),
         MenuCommand::ShowOn(choice) => settings.monitors = choice.clone(),
+        MenuCommand::WidgetSide(side) => {
+            if settings.widget_side != *side {
+                settings.widget_side = *side;
+                settings.widget_offset = 0;
+            }
+        }
+        MenuCommand::NudgeWidgetLeft => settings.nudge_widget_left(WIDGET_OFFSET_STEP),
+        MenuCommand::NudgeWidgetRight => settings.nudge_widget_right(WIDGET_OFFSET_STEP),
+        MenuCommand::ResetWidgetOffset => settings.widget_offset = 0,
         MenuCommand::ShowAs(display) => settings.display = *display,
         MenuCommand::Autostart(on) => settings.autostart = *on,
         MenuCommand::Threshold(..)
@@ -343,6 +361,45 @@ impl Builder {
             ));
         }
         items
+    }
+
+    fn position(&mut self, side: WidgetSide, offset: u16) -> Vec<Item> {
+        let can_left = match side {
+            WidgetSide::Right => offset < WIDGET_OFFSET_MAX,
+            WidgetSide::Left => offset > 0,
+        };
+        let can_right = match side {
+            WidgetSide::Right => offset > 0,
+            WidgetSide::Left => offset < WIDGET_OFFSET_MAX,
+        };
+        vec![
+            self.entry(
+                "Right (next to clock)",
+                MenuCommand::WidgetSide(WidgetSide::Right),
+                side == WidgetSide::Right,
+                true,
+            ),
+            self.entry(
+                "Left (centered taskbar)",
+                MenuCommand::WidgetSide(WidgetSide::Left),
+                side == WidgetSide::Left,
+                true,
+            ),
+            Item::Separator,
+            self.entry("Move left", MenuCommand::NudgeWidgetLeft, false, can_left),
+            self.entry(
+                "Move right",
+                MenuCommand::NudgeWidgetRight,
+                false,
+                can_right,
+            ),
+            self.entry(
+                "Reset offset",
+                MenuCommand::ResetWidgetOffset,
+                false,
+                offset > 0,
+            ),
+        ]
     }
 
     fn display(&mut self, chosen: DisplayMode, fallback: Option<TrayReason>) -> Vec<Item> {
@@ -586,6 +643,13 @@ mod tests {
                 "  Main monitor",
                 "  Display 1 (2560x1440), main",
                 "  Display 2 (1920x1080)",
+                "Taskbar position ▸",
+                "  Right (next to clock) ✓",
+                "  Left (centered taskbar)",
+                "  ---",
+                "  Move left",
+                "  Move right (disabled)",
+                "  Reset offset (disabled)",
                 "Show as ▸",
                 "  Taskbar widget ✓",
                 "  Tray icons",
@@ -771,6 +835,11 @@ mod tests {
             MenuCommand::ShowOn(MonitorChoice::Main),
             MenuCommand::ShowOn(MonitorChoice::Named(r"\\.\DISPLAY1".into())),
             MenuCommand::ShowOn(MonitorChoice::Named(r"\\.\DISPLAY2".into())),
+            MenuCommand::WidgetSide(WidgetSide::Right),
+            MenuCommand::WidgetSide(WidgetSide::Left),
+            MenuCommand::NudgeWidgetLeft,
+            MenuCommand::NudgeWidgetRight,
+            MenuCommand::ResetWidgetOffset,
             MenuCommand::ShowAs(DisplayMode::Widget),
             MenuCommand::ShowAs(DisplayMode::Tray),
             MenuCommand::Autostart(true),
@@ -846,6 +915,25 @@ mod tests {
             &shown
         ));
         assert_eq!(s.monitors, MonitorChoice::Main);
+        assert!(change(&mut s, &MenuCommand::NudgeWidgetLeft, &shown));
+        assert_eq!(s.widget_offset, WIDGET_OFFSET_STEP);
+        assert!(change(&mut s, &MenuCommand::ResetWidgetOffset, &shown));
+        assert_eq!(s.widget_offset, 0);
+        assert!(change(
+            &mut s,
+            &MenuCommand::WidgetSide(WidgetSide::Left),
+            &shown
+        ));
+        assert_eq!(s.widget_side, WidgetSide::Left);
+        assert!(change(&mut s, &MenuCommand::NudgeWidgetRight, &shown));
+        assert_eq!(s.widget_offset, WIDGET_OFFSET_STEP);
+        assert!(change(
+            &mut s,
+            &MenuCommand::WidgetSide(WidgetSide::Right),
+            &shown
+        ));
+        assert_eq!(s.widget_side, WidgetSide::Right);
+        assert_eq!(s.widget_offset, 0);
         assert!(change(
             &mut s,
             &MenuCommand::ShowAs(DisplayMode::Tray),
@@ -864,6 +952,9 @@ mod tests {
         for command in [
             MenuCommand::Threshold(a.clone(), Threshold::Percent(15)),
             MenuCommand::ShowOn(MonitorChoice::All),
+            MenuCommand::WidgetSide(WidgetSide::Right),
+            MenuCommand::NudgeWidgetRight,
+            MenuCommand::ResetWidgetOffset,
             MenuCommand::ShowAs(DisplayMode::Widget),
             MenuCommand::Autostart(false),
             MenuCommand::History,
