@@ -4445,14 +4445,14 @@ fn corsair_bragi_headset_hw_get_push_and_offline_replay() {
             HubInput::Report {
                 collection: CMD,
                 origin: ReportOrigin::Input,
-                bytes: chg_reply,
+                bytes: chg_reply.clone(),
             },
             120,
         ),
         [HubOutput::Send {
             collection: CMD,
             kind: ReportKind::Output,
-            bytes: req_batt,
+            bytes: req_batt.clone(),
             deadline: None,
             set_id: None,
         }]
@@ -4480,7 +4480,7 @@ fn corsair_bragi_headset_hw_get_push_and_offline_replay() {
             HubInput::Report {
                 collection: CMD,
                 origin: ReportOrigin::Input,
-                bytes: batt_reply,
+                bytes: batt_reply.clone(),
             },
             150,
         ),
@@ -4517,11 +4517,66 @@ fn corsair_bragi_headset_hw_get_push_and_offline_replay() {
 
     let key = bragi_hub.snapshot()[0].key.clone();
     assert_eq!(
-        bragi_hub.handle(HubInput::Activity(key), 700_000),
+        bragi_hub.handle(HubInput::Activity(key.clone()), 700_000),
         [HubOutput::Send {
             collection: CMD,
             kind: ReportKind::Output,
-            bytes: req_charge,
+            bytes: req_charge.clone(),
+            deadline: None,
+            set_id: None,
+        }]
+    );
+    assert_eq!(
+        bragi_hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: chg_reply,
+            },
+            700_010,
+        ),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: req_batt.clone(),
+            deadline: None,
+            set_id: None,
+        }]
+    );
+    let mut notify_chg = vec![0u8; 64];
+    notify_chg[..6].copy_from_slice(&[0x03, 0x01, 0x01, 0x10, 0x00, 0x01]);
+    assert_eq!(
+        bragi_hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: notify_chg,
+            },
+            700_020,
+        ),
+        [HubOutput::StateChanged]
+    );
+    assert_eq!(bragi_hub.snapshot()[0].charge, Charge::Charging);
+    assert_eq!(
+        bragi_hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: batt_reply.clone(),
+            },
+            700_030,
+        ),
+        [HubOutput::StateChanged]
+    );
+    assert_eq!(bragi_hub.snapshot()[0].level, Some(Level::Percent(97)));
+    assert_eq!(bragi_hub.snapshot()[0].charge, Charge::Charging);
+
+    assert_eq!(
+        bragi_hub.handle(HubInput::Activity(key), 1_400_000),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: req_charge.clone(),
             deadline: None,
             set_id: None,
         }]
@@ -4533,11 +4588,105 @@ fn corsair_bragi_headset_hw_get_push_and_offline_replay() {
             HubInput::Report {
                 collection: CMD,
                 origin: ReportOrigin::Input,
-                bytes: offline_reply,
+                bytes: offline_reply.clone(),
             },
-            700_050,
+            1_400_050,
         ),
         [HubOutput::StateChanged]
     );
     assert_eq!(bragi_hub.snapshot()[0].presence, Presence::Offline);
+
+    let offline_start = HidGroup {
+        id: GroupId(15),
+        collections: vec![Collection {
+            id: CMD,
+            vid: 0x1B1C,
+            pid: 0x0A64,
+            usage_page: 0xFF42,
+            usage: 0x0001,
+            interface: Some(3),
+            input_len: 64,
+            input_report_05: None,
+            output_len: 64,
+            feature_len: 0,
+            product: "Corsair Virtuoso RGB Wireless XT".to_string(),
+        }],
+    };
+    let mut audio_hub = Hub::new(Catalog::builtin(), Policy::default());
+    assert!(
+        audio_hub
+            .handle(HubInput::GroupArrived(offline_start), 0)
+            .is_empty()
+    );
+    assert_eq!(
+        audio_hub.handle(HubInput::Tick, 100),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: req_charge.clone(),
+            deadline: None,
+            set_id: None,
+        }]
+    );
+    assert!(
+        audio_hub
+            .handle(
+                HubInput::Report {
+                    collection: CMD,
+                    origin: ReportOrigin::Input,
+                    bytes: offline_reply,
+                },
+                120,
+            )
+            .is_empty()
+    );
+    assert!(audio_hub.snapshot().is_empty());
+    assert!(audio_hub.handle(HubInput::RefreshNow, 5_000).is_empty());
+    assert!(audio_hub.handle(HubInput::Resume, 6_000).is_empty());
+    let audio_keys = audio_hub.keys_of(GroupId(15));
+    assert_eq!(audio_keys.len(), 1);
+    let ready_at = audio_hub
+        .audio_ready_at(&audio_keys[0])
+        .expect("unregistered wireless bragi headset is audio-discoverable");
+    assert_eq!(
+        audio_hub.handle(HubInput::Activity(audio_keys[0].clone()), ready_at),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: req_charge,
+            deadline: None,
+            set_id: None,
+        }]
+    );
+    let mut chg_charging = vec![0u8; 64];
+    chg_charging[..5].copy_from_slice(&[0x01, 0x01, 0x02, 0x00, 0x02]);
+    assert_eq!(
+        audio_hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: chg_charging,
+            },
+            ready_at + 10,
+        ),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: req_batt,
+            deadline: None,
+            set_id: None,
+        }]
+    );
+    assert_eq!(
+        audio_hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: batt_reply,
+            },
+            ready_at + 20,
+        ),
+        [HubOutput::StateChanged]
+    );
+    assert_eq!(audio_hub.snapshot()[0].level, Some(Level::Percent(97)));
 }
