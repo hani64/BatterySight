@@ -4027,3 +4027,355 @@ fn steelseries_mouse_steps_and_gen2_replay() {
     );
     assert!(asleep_40ff_hub.handle(HubInput::Resume, 6_000).is_empty());
 }
+
+#[test]
+fn hyperx_legacy_hp_06ffbb_and_ngenuity2_replay() {
+    const CMD: CollectionId = CollectionId(1);
+
+    let cloud2_hp = HidGroup {
+        id: GroupId(12),
+        collections: vec![Collection {
+            id: CMD,
+            vid: 0x03F0,
+            pid: 0x0696,
+            usage_page: 0xFF90,
+            usage: 0x0303,
+            interface: Some(0),
+            input_len: 20,
+            input_report_05: None,
+            output_len: 52,
+            feature_len: 0,
+            product: "HyperX Cloud II Wireless".to_string(),
+        }],
+    };
+    let mut hp_hub = hub();
+    assert!(
+        hp_hub
+            .handle(HubInput::GroupArrived(cloud2_hp), 0)
+            .is_empty()
+    );
+
+    let mut req_charge = vec![0u8; 52];
+    req_charge[..4].copy_from_slice(&[0x06, 0xFF, 0xBB, 0x03]);
+    let mut req_batt = vec![0u8; 52];
+    req_batt[..4].copy_from_slice(&[0x06, 0xFF, 0xBB, 0x02]);
+
+    assert_eq!(
+        hp_hub.handle(HubInput::Tick, 100),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: req_charge,
+            deadline: None,
+            set_id: None,
+        }]
+    );
+
+    let mut charge_reply = vec![0u8; 20];
+    charge_reply[..5].copy_from_slice(&[0x06, 0xFF, 0xBB, 0x03, 0x01]);
+    assert_eq!(
+        hp_hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: charge_reply,
+            },
+            120,
+        ),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: req_batt,
+            deadline: None,
+            set_id: None,
+        }]
+    );
+
+    let mut bad_batt = vec![0u8; 20];
+    bad_batt[..8].copy_from_slice(&[0x06, 0xFF, 0xBB, 0x02, 0x00, 0x0F, 0x70, 101]);
+    assert!(
+        hp_hub
+            .handle(
+                HubInput::Report {
+                    collection: CMD,
+                    origin: ReportOrigin::Input,
+                    bytes: bad_batt,
+                },
+                130,
+            )
+            .is_empty()
+    );
+
+    let mut batt_reply = vec![0u8; 20];
+    batt_reply[..8].copy_from_slice(&[0x06, 0xFF, 0xBB, 0x02, 0x00, 0x0F, 0x70, 84]);
+    assert_eq!(
+        hp_hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: batt_reply,
+            },
+            150,
+        ),
+        [HubOutput::StateChanged]
+    );
+    let snap = hp_hub.snapshot();
+    assert_eq!(snap.len(), 1);
+    assert_eq!(snap[0].name, "HyperX Cloud II Wireless (HP)");
+    assert_eq!(snap[0].kind, DeviceKind::Headset);
+    assert_eq!(snap[0].via, Via::Receiver);
+    assert_eq!(snap[0].level, Some(Level::Percent(84)));
+    assert_eq!(snap[0].millivolts, Some(0x0F70));
+    assert_eq!(snap[0].charge, Charge::Charging);
+    assert_eq!(snap[0].source, Source::Query);
+
+    let dart = HidGroup {
+        id: GroupId(13),
+        collections: vec![Collection {
+            id: CMD,
+            vid: 0x0951,
+            pid: 0x16E1,
+            usage_page: 0xFF00,
+            usage: 0x0001,
+            interface: Some(2),
+            input_len: 65,
+            input_report_05: None,
+            output_len: 65,
+            feature_len: 0,
+            product: "HyperX Pulsefire Dart".to_string(),
+        }],
+    };
+    let mut dart_hub = Hub::new(Catalog::builtin(), Policy::default());
+    assert!(dart_hub.handle(HubInput::GroupArrived(dart), 0).is_empty());
+
+    let mut req_conn = vec![0u8; 65];
+    req_conn[1] = 0x46;
+    let mut req_hb = vec![0u8; 65];
+    req_hb[1] = 0x51;
+
+    assert_eq!(
+        dart_hub.handle(HubInput::Tick, 100),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: req_conn.clone(),
+            deadline: None,
+            set_id: None,
+        }]
+    );
+
+    let mut conn_awake = vec![0u8; 65];
+    conn_awake[..6].copy_from_slice(&[0x00, 0x46, 0x00, 0x00, 0x01, 0x01]);
+    assert_eq!(
+        dart_hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: conn_awake,
+            },
+            120,
+        ),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: req_hb,
+            deadline: None,
+            set_id: None,
+        }]
+    );
+
+    let mut anomaly = vec![0u8; 65];
+    anomaly[..6].copy_from_slice(&[0x00, 0x51, 0x00, 0x02, 0xEC, 0x05]);
+    assert!(
+        dart_hub
+            .handle(
+                HubInput::Report {
+                    collection: CMD,
+                    origin: ReportOrigin::Input,
+                    bytes: anomaly,
+                },
+                130,
+            )
+            .is_empty()
+    );
+
+    let mut hb_reply = vec![0u8; 65];
+    hb_reply[..9].copy_from_slice(&[0x00, 0x51, 0x00, 0x00, 0x03, 0x39, 0x01, 0x0F, 0x84]);
+    assert_eq!(
+        dart_hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: hb_reply,
+            },
+            150,
+        ),
+        [HubOutput::StateChanged]
+    );
+    let snap = dart_hub.snapshot();
+    assert_eq!(snap.len(), 1);
+    assert_eq!(snap[0].name, "HyperX Pulsefire Dart");
+    assert_eq!(snap[0].kind, DeviceKind::Mouse);
+    assert_eq!(snap[0].via, Via::Receiver);
+    assert_eq!(snap[0].level, Some(Level::Percent(57)));
+    assert_eq!(snap[0].millivolts, Some(3972));
+    assert_eq!(snap[0].charge, Charge::Charging);
+    assert_eq!(snap[0].source, Source::Query);
+
+    let mut evt_sleep = vec![0u8; 65];
+    evt_sleep[..6].copy_from_slice(&[0x00, 0xFF, 0x03, 0x01, 0x00, 0x00]);
+    assert_eq!(
+        dart_hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: evt_sleep,
+            },
+            5_000,
+        ),
+        [HubOutput::StateChanged]
+    );
+    assert_eq!(dart_hub.snapshot()[0].presence, Presence::Asleep);
+    assert!(dart_hub.handle(HubInput::RefreshNow, 10_000).is_empty());
+    assert!(dart_hub.handle(HubInput::Resume, 20_000).is_empty());
+
+    let mut evt_wake = vec![0u8; 65];
+    evt_wake[..6].copy_from_slice(&[0x00, 0xFF, 0x03, 0x01, 0x00, 0x01]);
+    let out = dart_hub.handle(
+        HubInput::Report {
+            collection: CMD,
+            origin: ReportOrigin::Input,
+            bytes: evt_wake,
+        },
+        400_000,
+    );
+    assert!(out.contains(&HubOutput::StateChanged));
+    assert!(out.contains(&HubOutput::Send {
+        collection: CMD,
+        kind: ReportKind::Output,
+        bytes: req_conn.clone(),
+        deadline: None,
+        set_id: None,
+    }));
+
+    let dart_cable = HidGroup {
+        id: GroupId(14),
+        collections: vec![Collection {
+            id: CMD,
+            vid: 0x0951,
+            pid: 0x16E2,
+            usage_page: 0xFF13,
+            usage: 0x0001,
+            interface: Some(1),
+            input_len: 65,
+            input_report_05: None,
+            output_len: 65,
+            feature_len: 0,
+            product: "HyperX Pulsefire Dart".to_string(),
+        }],
+    };
+    let mut cable_hub = Hub::new(Catalog::builtin(), Policy::default());
+    assert!(
+        cable_hub
+            .handle(HubInput::GroupArrived(dart_cable), 0)
+            .is_empty()
+    );
+    let mut expected_hb = vec![0u8; 65];
+    expected_hb[1] = 0x51;
+    assert_eq!(
+        cable_hub.handle(HubInput::Tick, 100),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: expected_hb,
+            deadline: None,
+            set_id: None,
+        }]
+    );
+    let mut cable_reply = vec![0u8; 65];
+    cable_reply[..9].copy_from_slice(&[0x00, 0x51, 0x00, 0x00, 0x03, 0x50, 0x01, 0x10, 0x04]);
+    assert_eq!(
+        cable_hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: cable_reply,
+            },
+            150,
+        ),
+        [HubOutput::StateChanged]
+    );
+    assert_eq!(cable_hub.snapshot()[0].via, Via::Usb);
+    assert_eq!(cable_hub.snapshot()[0].level, Some(Level::Percent(80)));
+    assert_eq!(cable_hub.snapshot()[0].charge, Charge::Charging);
+    assert!(cable_hub.handle(HubInput::Tick, 1_000_000).is_empty());
+
+    let dart_asleep_start = HidGroup {
+        id: GroupId(15),
+        collections: vec![Collection {
+            id: CMD,
+            vid: 0x0951,
+            pid: 0x16E1,
+            usage_page: 0xFF00,
+            usage: 0x0001,
+            interface: Some(2),
+            input_len: 65,
+            input_report_05: None,
+            output_len: 65,
+            feature_len: 0,
+            product: "HyperX Pulsefire Dart".to_string(),
+        }],
+    };
+    let mut asleep_hub = Hub::new(Catalog::builtin(), Policy::default());
+    assert!(
+        asleep_hub
+            .handle(HubInput::GroupArrived(dart_asleep_start), 0)
+            .is_empty()
+    );
+    assert_eq!(
+        asleep_hub.handle(HubInput::Tick, 100),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: req_conn.clone(),
+            deadline: None,
+            set_id: None,
+        }]
+    );
+    let mut conn_asleep = vec![0u8; 65];
+    conn_asleep[..6].copy_from_slice(&[0x00, 0x46, 0x00, 0x00, 0x01, 0x00]);
+    assert!(
+        asleep_hub
+            .handle(
+                HubInput::Report {
+                    collection: CMD,
+                    origin: ReportOrigin::Input,
+                    bytes: conn_asleep,
+                },
+                120,
+            )
+            .is_empty()
+    );
+    assert!(asleep_hub.handle(HubInput::RefreshNow, 5_000).is_empty());
+    assert!(asleep_hub.handle(HubInput::Resume, 6_000).is_empty());
+
+    let mut wake_evt = vec![0u8; 65];
+    wake_evt[..6].copy_from_slice(&[0x00, 0xFF, 0x03, 0x01, 0x00, 0x01]);
+    assert_eq!(
+        asleep_hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: wake_evt,
+            },
+            10_000,
+        ),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: req_conn,
+            deadline: None,
+            set_id: None,
+        }]
+    );
+}
