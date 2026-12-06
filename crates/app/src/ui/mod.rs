@@ -921,7 +921,8 @@ impl Ui {
             _ => {}
         }
         let shown = self.shown_keys();
-        let changed = menu::change(&mut self.settings, &command, &shown);
+        let effective_side = self.effective_widget_side();
+        let changed = menu::change(&mut self.settings, &command, &shown, effective_side);
         match command {
             MenuCommand::ShowAs(DisplayMode::Widget) => self.choose_widget(),
             MenuCommand::ShowAs(DisplayMode::Tray) => self.choose_tray(),
@@ -988,6 +989,13 @@ impl Ui {
         unsafe { PostQuitMessage(0) };
     }
 
+    fn effective_widget_side(&self) -> batterysight_core::settings::WidgetSide {
+        match &self.surface {
+            Surface::Widgets(w) => w.effective_side(),
+            Surface::Tray(_) => self.settings.widget_side,
+        }
+    }
+
     fn menu_model(&self) -> Model {
         Model::new(
             &read_snapshot(&self.runtime),
@@ -995,6 +1003,7 @@ impl Ui {
             &widget::monitors(),
             self.tray_reason,
             self.exe.is_some(),
+            self.effective_widget_side(),
         )
     }
 }

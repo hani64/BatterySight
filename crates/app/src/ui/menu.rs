@@ -103,6 +103,7 @@ impl Model {
         monitors: &[MonitorInfo],
         fallback: Option<TrayReason>,
         can_autostart: bool,
+        effective_side: WidgetSide,
     ) -> Model {
         let mut b = Builder::default();
         let mut items = Vec::new();
@@ -128,7 +129,7 @@ impl Model {
         });
         items.push(Item::Submenu {
             label: "Taskbar position".into(),
-            items: b.position(settings.widget_side, settings.widget_offset),
+            items: b.position(settings.widget_side, effective_side, settings.widget_offset),
         });
         items.push(Item::Submenu {
             label: "Show as".into(),
@@ -167,7 +168,12 @@ impl Model {
     }
 }
 
-pub fn change(settings: &mut Settings, command: &MenuCommand, shown: &[DeviceKey]) -> bool {
+pub fn change(
+    settings: &mut Settings,
+    command: &MenuCommand,
+    shown: &[DeviceKey],
+    effective_side: WidgetSide,
+) -> bool {
     let before = settings.clone();
     match command {
         MenuCommand::ToggleShown(key) => {
@@ -188,8 +194,12 @@ pub fn change(settings: &mut Settings, command: &MenuCommand, shown: &[DeviceKey
                 settings.widget_offset = 0;
             }
         }
-        MenuCommand::NudgeWidgetLeft => settings.nudge_widget_left(WIDGET_OFFSET_STEP),
-        MenuCommand::NudgeWidgetRight => settings.nudge_widget_right(WIDGET_OFFSET_STEP),
+        MenuCommand::NudgeWidgetLeft => {
+            settings.nudge_widget_left_on(effective_side, WIDGET_OFFSET_STEP);
+        }
+        MenuCommand::NudgeWidgetRight => {
+            settings.nudge_widget_right_on(effective_side, WIDGET_OFFSET_STEP);
+        }
         MenuCommand::ResetWidgetOffset => settings.widget_offset = 0,
         MenuCommand::ShowAs(display) => settings.display = *display,
         MenuCommand::Autostart(on) => settings.autostart = *on,
@@ -363,12 +373,12 @@ impl Builder {
         items
     }
 
-    fn position(&mut self, side: WidgetSide, offset: u16) -> Vec<Item> {
-        let can_left = match side {
+    fn position(&mut self, chosen: WidgetSide, effective: WidgetSide, offset: u16) -> Vec<Item> {
+        let can_left = match effective {
             WidgetSide::Right => offset < WIDGET_OFFSET_MAX,
             WidgetSide::Left => offset > 0,
         };
-        let can_right = match side {
+        let can_right = match effective {
             WidgetSide::Right => offset > 0,
             WidgetSide::Left => offset < WIDGET_OFFSET_MAX,
         };
@@ -376,13 +386,13 @@ impl Builder {
             self.entry(
                 "Right (next to clock)",
                 MenuCommand::WidgetSide(WidgetSide::Right),
-                side == WidgetSide::Right,
+                chosen == WidgetSide::Right,
                 true,
             ),
             self.entry(
                 "Left (centered taskbar)",
                 MenuCommand::WidgetSide(WidgetSide::Left),
-                side == WidgetSide::Left,
+                chosen == WidgetSide::Left,
                 true,
             ),
             Item::Separator,
@@ -603,9 +613,26 @@ mod tests {
         out
     }
 
+    fn build(
+        states: &[DeviceState],
+        settings: &Settings,
+        monitors: &[MonitorInfo],
+        fallback: Option<TrayReason>,
+        can_autostart: bool,
+    ) -> Model {
+        Model::new(
+            states,
+            settings,
+            monitors,
+            fallback,
+            can_autostart,
+            settings.widget_side,
+        )
+    }
+
     #[test]
     fn menu_model_matches_spec() {
-        let model = Model::new(
+        let model = build(
             &two_devices(),
             &Settings::default(),
             &two_monitors(),
@@ -683,7 +710,7 @@ mod tests {
         settings.set_threshold(&headset, Threshold::Off);
 
         settings.set_threshold(&mouse, Threshold::Percent(80));
-        let model = Model::new(
+        let model = build(
             &two_devices(),
             &settings,
             &two_monitors(),
@@ -734,7 +761,7 @@ mod tests {
             monitors: MonitorChoice::Named(r"\\.\DISPLAY3".into()),
             ..Settings::default()
         };
-        let model = Model::new(&two_devices(), &settings, &two_monitors(), None, true);
+        let model = build(&two_devices(), &settings, &two_monitors(), None, true);
         let text = lines(&model.items);
         assert!(text.contains(&"  Display 3 (not connected) ✓".to_owned()));
     }
@@ -747,7 +774,7 @@ mod tests {
             (TrayReason::CreateFailed, "Windows refused the widget"),
             (TrayReason::NoAnchor, "no taskbar showed the widget"),
         ] {
-            let model = Model::new(
+            let model = build(
                 &two_devices(),
                 &Settings::default(),
                 &two_monitors(),
@@ -771,7 +798,7 @@ mod tests {
 
     #[test]
     fn no_devices_found() {
-        let model = Model::new(&[], &Settings::default(), &two_monitors(), None, true);
+        let model = build(&[], &Settings::default(), &two_monitors(), None, true);
         assert_eq!(
             lines(&model.items)[..3],
             ["No devices found (disabled)", "---", "Battery history…"]
@@ -782,7 +809,7 @@ mod tests {
     fn disconnected_devices_are_listed_with_their_submenu() {
         let mut states = two_devices();
         states[0].presence = Presence::Offline;
-        let model = Model::new(&states, &Settings::default(), &two_monitors(), None, true);
+        let model = build(&states, &Settings::default(), &two_monitors(), None, true);
         assert_eq!(
             lines(&model.items)[..5],
             [
@@ -799,7 +826,7 @@ mod tests {
     fn command_ids_round_trip() {
         let mouse = DeviceKey("mouse".into());
         let headset = DeviceKey("headset".into());
-        let model = Model::new(
+        let model = build(
             &two_devices(),
             &Settings::default(),
             &two_monitors(),
@@ -867,7 +894,7 @@ mod tests {
             autostart: true,
             ..Settings::default()
         };
-        let model = Model::new(&two_devices(), &settings, &two_monitors(), None, true);
+        let model = build(&two_devices(), &settings, &two_monitors(), None, true);
         let entry = entries(&model.items)
             .into_iter()
             .find(|e| e.label == "Start with Windows")
@@ -877,7 +904,7 @@ mod tests {
 
     #[test]
     fn autostart_is_greyed_without_the_exe_path() {
-        let model = Model::new(
+        let model = build(
             &two_devices(),
             &Settings::default(),
             &two_monitors(),
@@ -891,6 +918,11 @@ mod tests {
         list.iter().map(|k| DeviceKey((*k).into())).collect()
     }
 
+    fn apply(settings: &mut Settings, command: &MenuCommand, shown: &[DeviceKey]) -> bool {
+        let side = settings.widget_side;
+        change(settings, command, shown, side)
+    }
+
     #[test]
     fn commands_change_settings() {
         let shown = keys(&["a", "b", "c"]);
@@ -898,50 +930,94 @@ mod tests {
             unreachable!()
         };
         let mut s = Settings::default();
-        assert!(change(&mut s, &MenuCommand::ToggleShown(b.clone()), &shown));
+        assert!(apply(&mut s, &MenuCommand::ToggleShown(b.clone()), &shown));
         assert!(s.hidden.contains(b));
-        assert!(change(&mut s, &MenuCommand::ToggleShown(b.clone()), &shown));
+        assert!(apply(&mut s, &MenuCommand::ToggleShown(b.clone()), &shown));
         assert!(s.hidden.is_empty());
-        assert!(change(&mut s, &MenuCommand::MoveRight(a.clone()), &shown));
+        assert!(apply(&mut s, &MenuCommand::MoveRight(a.clone()), &shown));
         assert_eq!(s.order, keys(&["b", "a", "c"]));
-        assert!(change(&mut s, &MenuCommand::MoveLeft(a.clone()), &shown));
+        assert!(apply(&mut s, &MenuCommand::MoveLeft(a.clone()), &shown));
         assert_eq!(s.order, keys(&["a", "b", "c"]));
         let thirty = MenuCommand::Threshold(a.clone(), Threshold::Percent(30));
-        assert!(change(&mut s, &thirty, &shown));
+        assert!(apply(&mut s, &thirty, &shown));
         assert_eq!(s.threshold(a), Threshold::Percent(30));
-        assert!(change(
+        assert!(apply(
             &mut s,
             &MenuCommand::ShowOn(MonitorChoice::Main),
             &shown
         ));
         assert_eq!(s.monitors, MonitorChoice::Main);
-        assert!(change(&mut s, &MenuCommand::NudgeWidgetLeft, &shown));
+        assert!(apply(&mut s, &MenuCommand::NudgeWidgetLeft, &shown));
         assert_eq!(s.widget_offset, WIDGET_OFFSET_STEP);
-        assert!(change(&mut s, &MenuCommand::ResetWidgetOffset, &shown));
+        assert!(apply(&mut s, &MenuCommand::ResetWidgetOffset, &shown));
         assert_eq!(s.widget_offset, 0);
-        assert!(change(
+        assert!(apply(
             &mut s,
             &MenuCommand::WidgetSide(WidgetSide::Left),
             &shown
         ));
         assert_eq!(s.widget_side, WidgetSide::Left);
-        assert!(change(&mut s, &MenuCommand::NudgeWidgetRight, &shown));
+        assert!(apply(&mut s, &MenuCommand::NudgeWidgetRight, &shown));
         assert_eq!(s.widget_offset, WIDGET_OFFSET_STEP);
-        assert!(change(
+        assert!(apply(
             &mut s,
             &MenuCommand::WidgetSide(WidgetSide::Right),
             &shown
         ));
         assert_eq!(s.widget_side, WidgetSide::Right);
         assert_eq!(s.widget_offset, 0);
-        assert!(change(
+        assert!(apply(
             &mut s,
             &MenuCommand::ShowAs(DisplayMode::Tray),
             &shown
         ));
         assert_eq!(s.display, DisplayMode::Tray);
-        assert!(change(&mut s, &MenuCommand::Autostart(true), &shown));
+        assert!(apply(&mut s, &MenuCommand::Autostart(true), &shown));
         assert!(s.autostart);
+    }
+
+    #[test]
+    fn fallback_placement_keeps_nudge_direction_aligned_with_effective_side() {
+        let mut settings = Settings {
+            widget_side: WidgetSide::Left,
+            widget_offset: 0,
+            ..Settings::default()
+        };
+        let model = Model::new(
+            &two_devices(),
+            &settings,
+            &two_monitors(),
+            None,
+            true,
+            WidgetSide::Right,
+        );
+        let text = lines(&model.items);
+        let at = text.iter().position(|l| l == "Taskbar position ▸").unwrap();
+        assert_eq!(
+            text[at + 1..at + 7],
+            [
+                "  Right (next to clock)",
+                "  Left (centered taskbar) ✓",
+                "  ---",
+                "  Move left",
+                "  Move right (disabled)",
+                "  Reset offset (disabled)",
+            ]
+        );
+        let shown = keys(&["a"]);
+        assert!(!change(
+            &mut settings,
+            &MenuCommand::NudgeWidgetRight,
+            &shown,
+            WidgetSide::Right
+        ));
+        assert!(change(
+            &mut settings,
+            &MenuCommand::NudgeWidgetLeft,
+            &shown,
+            WidgetSide::Right
+        ));
+        assert_eq!(settings.widget_offset, WIDGET_OFFSET_STEP);
     }
 
     #[test]
@@ -962,7 +1038,7 @@ mod tests {
             MenuCommand::Exit,
             MenuCommand::CheckLatestUpdate,
         ] {
-            assert!(!change(&mut s, &command, &shown), "{command:?}");
+            assert!(!apply(&mut s, &command, &shown), "{command:?}");
         }
         assert_eq!(s, Settings::default());
     }
@@ -983,7 +1059,7 @@ mod tests {
     }
 
     fn intervals(states: &[DeviceState], settings: &Settings) -> Vec<String> {
-        let model = Model::new(states, settings, &two_monitors(), None, true);
+        let model = build(states, settings, &two_monitors(), None, true);
         let text = lines(&model.items);
         let at = text
             .iter()
@@ -998,7 +1074,7 @@ mod tests {
 
     #[test]
     fn interval_submenu_only_for_polled_devices() {
-        let model = Model::new(
+        let model = build(
             &polled_headset(300_000),
             &Settings::default(),
             &two_monitors(),
@@ -1101,7 +1177,7 @@ mod tests {
     #[test]
     fn interval_entries_carry_their_command() {
         let headset = DeviceKey("headset".into());
-        let model = Model::new(
+        let model = build(
             &polled_headset(300_000),
             &Settings::default(),
             &two_monitors(),
@@ -1124,20 +1200,20 @@ mod tests {
         let a = &shown[0];
         let mut s = Settings::default();
         let thirty = MenuCommand::Interval(a.clone(), 30);
-        assert!(change(&mut s, &thirty, &shown));
+        assert!(apply(&mut s, &thirty, &shown));
         assert_eq!(s.interval(a), Some(30));
 
-        assert!(!change(&mut s, &thirty, &shown));
+        assert!(!apply(&mut s, &thirty, &shown));
         assert_eq!(s.interval(a), Some(30));
         let ten = MenuCommand::Interval(a.clone(), 10);
-        assert!(change(&mut s, &ten, &shown));
+        assert!(apply(&mut s, &ten, &shown));
         assert_eq!(s.interval(a), Some(10));
     }
 
     #[test]
     fn ampersands_are_kept_literal() {
         let states = [device("k", "Keys & Mice", DeviceKind::Keyboard, 50)];
-        let model = Model::new(&states, &Settings::default(), &[], None, true);
+        let model = build(&states, &Settings::default(), &[], None, true);
         let Item::Submenu { label, .. } = &model.items[0] else {
             panic!("device submenu first");
         };

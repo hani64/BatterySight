@@ -78,6 +78,7 @@ struct Widget {
     devices: Vec<(DeviceKey, i32, i32)>,
 
     narrowed: bool,
+    on_left: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -287,6 +288,23 @@ impl Widgets {
 
     pub fn shown(&self) -> bool {
         self.widgets.iter().any(|w| w.pos.is_some())
+    }
+
+    pub fn effective_side(&self) -> WidgetSide {
+        let mut any_shown = false;
+        for w in &self.widgets {
+            if w.pos.is_some() {
+                any_shown = true;
+                if w.on_left {
+                    return WidgetSide::Left;
+                }
+            }
+        }
+        if any_shown {
+            WidgetSide::Right
+        } else {
+            self.side
+        }
     }
 
     pub fn hit(&self, at: POINT) -> Option<Hover> {
@@ -543,6 +561,7 @@ fn create(bar: HWND, primary: bool) -> Result<Widget, CreateFailed> {
         bar_width: 0,
         devices: Vec::new(),
         narrowed: false,
+        on_left: false,
     })
 }
 
@@ -637,10 +656,29 @@ fn place_widget(input: &PlacementInput<'_>) -> Option<(i32, bool)> {
     let natural_right = step_past(anchor, input.strip_width + input.gap, input.obstacles);
     let target_right = natural_right.saturating_sub(input.offset_px);
     let stepped_right = step_past(target_right, input.strip_width + input.gap, input.obstacles);
-    let min_left = input.bar_rect.left + input.gap;
-    let max_left = (natural_right - input.strip_width - input.gap).max(min_left);
-    let left = (stepped_right - input.strip_width - input.gap).clamp(min_left, max_left);
+    let edge_min = input.bar_rect.left + input.gap;
+    let clear_min = step_past_right(edge_min, input.strip_width, input.gap, input.obstacles);
+    let max_left = (natural_right - input.strip_width - input.gap).max(edge_min);
+    let min_left = clear_min.min(max_left);
+    let mut left = (stepped_right - input.strip_width - input.gap).clamp(min_left, max_left);
+    if overlaps_obstacle(left, input.strip_width, input.obstacles) {
+        let cleared = step_past_right(left, input.strip_width, input.gap, input.obstacles);
+        left = if cleared <= max_left
+            && !overlaps_obstacle(cleared, input.strip_width, input.obstacles)
+        {
+            cleared
+        } else {
+            max_left
+        };
+    }
     Some((left, false))
+}
+
+fn overlaps_obstacle(left: i32, width: i32, obstacles: &[(i32, i32)]) -> bool {
+    let right = left.saturating_add(width);
+    obstacles
+        .iter()
+        .any(|&(l, r)| l < r && r > left && l < right)
 }
 
 fn position(
@@ -665,9 +703,11 @@ fn position(
             };
         }
         w.pos = None;
+        w.on_left = false;
         restore_task_buttons(w);
         return;
     };
+    w.on_left = on_left;
     let mut point = POINT {
         x: screen_left,
         y: placement.bar_rect.top,
@@ -1098,10 +1138,7 @@ fn beside_tray(left: i32, bar_width: i32) -> bool {
 }
 
 fn polls_widgets(left: i32, bar_width: i32, side: WidgetSide) -> bool {
-    match side {
-        WidgetSide::Right => beside_tray(left, bar_width),
-        WidgetSide::Left => !beside_tray(left, bar_width),
-    }
+    side == WidgetSide::Left || beside_tray(left, bar_width)
 }
 
 fn is_center_button(id: &str) -> bool {
@@ -1393,7 +1430,38 @@ mod tests {
         assert!(polls_widgets(2101, 2560, WidgetSide::Right));
         assert!(!polls_widgets(12, 2560, WidgetSide::Right));
         assert!(polls_widgets(12, 2560, WidgetSide::Left));
-        assert!(!polls_widgets(2101, 2560, WidgetSide::Left));
+        assert!(polls_widgets(2101, 2560, WidgetSide::Left));
+    }
+
+    #[test]
+    fn place_widget_clamped_right_stays_clear_of_obstacles() {
+        let bar = RECT {
+            left: 0,
+            top: 1032,
+            right: 1920,
+            bottom: 1080,
+        };
+        let input = PlacementInput {
+            bar_rect: bar,
+            strip_width: 102,
+            gap: 4,
+            side: WidgetSide::Right,
+            offset_px: 2000,
+            right_anchor: Some(1700),
+            obstacles: &[(12, 152)],
+            center_left: None,
+            is_xaml: true,
+        };
+        assert_eq!(place_widget(&input), Some((156, false)));
+
+        let two_obstacles = PlacementInput {
+            obstacles: &[(12, 152), (400, 600)],
+            offset_px: 1200,
+            ..input
+        };
+        let (left, on_left) = place_widget(&two_obstacles).unwrap();
+        assert!(!on_left);
+        assert!(!overlaps_obstacle(left, 102, two_obstacles.obstacles));
     }
 
     #[test]

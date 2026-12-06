@@ -308,7 +308,15 @@ impl Settings {
     }
 
     pub fn nudge_widget_left(&mut self, step: u16) {
-        self.widget_offset = match self.widget_side {
+        self.nudge_widget_left_on(self.widget_side, step);
+    }
+
+    pub fn nudge_widget_right(&mut self, step: u16) {
+        self.nudge_widget_right_on(self.widget_side, step);
+    }
+
+    pub fn nudge_widget_left_on(&mut self, effective_side: WidgetSide, step: u16) {
+        self.widget_offset = match effective_side {
             WidgetSide::Right => self
                 .widget_offset
                 .saturating_add(step)
@@ -317,8 +325,8 @@ impl Settings {
         };
     }
 
-    pub fn nudge_widget_right(&mut self, step: u16) {
-        self.widget_offset = match self.widget_side {
+    pub fn nudge_widget_right_on(&mut self, effective_side: WidgetSide, step: u16) {
+        self.widget_offset = match effective_side {
             WidgetSide::Right => self.widget_offset.saturating_sub(step),
             WidgetSide::Left => self
                 .widget_offset
