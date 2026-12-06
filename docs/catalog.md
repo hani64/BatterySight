@@ -88,4 +88,4 @@ Each `[[device]]` row declares:
 
 ### HyperX Legacy (`crates/core/catalog/hyperx_legacy.toml`)
 
-- HP `06 FF BB` wireless headsets (`03F0:0696/018B` Cloud II Wireless HP, `03F0:0D93` Cloud Stinger 2 Wireless) on `FF90:0303` interface 0, and NGENUITY2 legacy wireless mice (`0951:16E1/16E2` Pulsefire Dart, `03F0:028E/048E` Pulsefire Haste Wireless) on `FF00:0001` interface 2 (`engine = "hyperx-legacy"`).
+- HP `06 FF BB` wireless headsets (`03F0:0696/018B` Cloud II Wireless HP, `03F0:0D93` Cloud Stinger 2 Wireless) on `FF90:0303` interface 0, and NGENUITY2 legacy wireless mice (`0951:16E1` Pulsefire Dart receiver and `03F0:028E/048E` Pulsefire Haste Wireless on `FF00:0001` interface 2; `0951:16E2` Pulsefire Dart cable on `FF13:0001` interface 1; `engine = "hyperx-legacy"`).

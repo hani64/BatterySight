@@ -110,7 +110,7 @@ const NG2_CABLE_CAPS: Capabilities = Capabilities {
     query_wakes: false,
     audio: false,
     awake_signal: true,
-    charging: true,
+    charging: false,
     min_query_gap_ms: MIN_QUERY_GAP_MS,
 };
 
@@ -188,6 +188,7 @@ pub(super) struct HyperxLegacyEngine {
     pending_charge: Option<Charge>,
     registered: bool,
     online: bool,
+    asleep: bool,
 }
 
 impl HyperxLegacyEngine {
@@ -257,6 +258,7 @@ impl HyperxLegacyEngine {
             pending_charge: None,
             registered: false,
             online: false,
+            asleep: false,
         })
     }
 
@@ -321,7 +323,9 @@ impl HyperxLegacyEngine {
     }
 
     fn mark_asleep(&mut self) -> Vec<Action> {
+        self.arrival = None;
         self.pending = None;
+        self.asleep = true;
         let was_online = self.online;
         self.online = false;
         if self.registered && was_online {
@@ -339,6 +343,7 @@ impl HyperxLegacyEngine {
         source: Source,
     ) -> Vec<Action> {
         self.online = true;
+        self.asleep = false;
         let registering = !self.registered;
         let update = DeviceUpdate {
             key: self.key.clone(),
@@ -478,6 +483,7 @@ impl HyperxLegacyEngine {
                 0 => self.mark_asleep(),
                 1 if !self.online => {
                     self.online = true;
+                    self.asleep = false;
                     let target = if self.registered {
                         self.key.clone()
                     } else {
@@ -498,7 +504,7 @@ impl Engine for HyperxLegacyEngine {
     }
 
     fn on_grant(&mut self, grant: &Grant, now: Ms) -> Vec<Action> {
-        let for_us = (!self.registered && grant.subject == self.group_key)
+        let for_us = (!self.registered && !self.asleep && grant.subject == self.group_key)
             || (self.registered && grant.subject == self.key);
         if !for_us || now > grant.expires_ms || grant.max_requests == 0 {
             return Vec::new();
@@ -522,6 +528,14 @@ impl Engine for HyperxLegacyEngine {
             {
                 self.arrival = None;
                 self.start_query(grant.id, grant.expires_ms, grant.max_requests, now)
+            }
+            Trigger::Connected if self.settle_until <= grant.expires_ms => {
+                self.arrival = Some(Arrival {
+                    grant: grant.id,
+                    expires: grant.expires_ms,
+                    budget: grant.max_requests,
+                });
+                Vec::new()
             }
             _ => Vec::new(),
         }

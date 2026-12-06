@@ -39,8 +39,8 @@ kind = "mouse"
 engine = "hyperx-legacy"
 hyperx_legacy = "ngenuity2-cable"
 status = "source-verified"
-source = "hyperx_pulsefire_dart_reverse_engineering protocol/index.md:172-175,236-247; OpenMouse mouse-protocol src/hyperx/index.ts:214-245"
-send = { usage_page = 0xFF00, usage = 0x0001, interface = 2 }
+source = "hyperx_pulsefire_dart_reverse_engineering protocol/index.md:3-5,172-175,236-247; OpenMouse mouse-protocol src/hyperx/index.ts:214-245"
+send = { usage_page = 0xFF13, usage = 0x0001, interface = 1 }
 
 [[device]]
 name = "HyperX Pulsefire Haste Wireless"

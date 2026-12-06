@@ -4253,8 +4253,129 @@ fn hyperx_legacy_hp_06ffbb_and_ngenuity2_replay() {
     assert!(out.contains(&HubOutput::Send {
         collection: CMD,
         kind: ReportKind::Output,
-        bytes: req_conn,
+        bytes: req_conn.clone(),
         deadline: None,
         set_id: None,
     }));
+
+    let dart_cable = HidGroup {
+        id: GroupId(14),
+        collections: vec![Collection {
+            id: CMD,
+            vid: 0x0951,
+            pid: 0x16E2,
+            usage_page: 0xFF13,
+            usage: 0x0001,
+            interface: Some(1),
+            input_len: 65,
+            input_report_05: None,
+            output_len: 65,
+            feature_len: 0,
+            product: "HyperX Pulsefire Dart".to_string(),
+        }],
+    };
+    let mut cable_hub = Hub::new(Catalog::builtin(), Policy::default());
+    assert!(
+        cable_hub
+            .handle(HubInput::GroupArrived(dart_cable), 0)
+            .is_empty()
+    );
+    let mut expected_hb = vec![0u8; 65];
+    expected_hb[1] = 0x51;
+    assert_eq!(
+        cable_hub.handle(HubInput::Tick, 100),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: expected_hb,
+            deadline: None,
+            set_id: None,
+        }]
+    );
+    let mut cable_reply = vec![0u8; 65];
+    cable_reply[..9].copy_from_slice(&[0x00, 0x51, 0x00, 0x00, 0x03, 0x50, 0x01, 0x10, 0x04]);
+    assert_eq!(
+        cable_hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: cable_reply,
+            },
+            150,
+        ),
+        [HubOutput::StateChanged]
+    );
+    assert_eq!(cable_hub.snapshot()[0].via, Via::Usb);
+    assert_eq!(cable_hub.snapshot()[0].level, Some(Level::Percent(80)));
+    assert_eq!(cable_hub.snapshot()[0].charge, Charge::Charging);
+    assert!(cable_hub.handle(HubInput::Tick, 1_000_000).is_empty());
+
+    let dart_asleep_start = HidGroup {
+        id: GroupId(15),
+        collections: vec![Collection {
+            id: CMD,
+            vid: 0x0951,
+            pid: 0x16E1,
+            usage_page: 0xFF00,
+            usage: 0x0001,
+            interface: Some(2),
+            input_len: 65,
+            input_report_05: None,
+            output_len: 65,
+            feature_len: 0,
+            product: "HyperX Pulsefire Dart".to_string(),
+        }],
+    };
+    let mut asleep_hub = Hub::new(Catalog::builtin(), Policy::default());
+    assert!(
+        asleep_hub
+            .handle(HubInput::GroupArrived(dart_asleep_start), 0)
+            .is_empty()
+    );
+    assert_eq!(
+        asleep_hub.handle(HubInput::Tick, 100),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: req_conn.clone(),
+            deadline: None,
+            set_id: None,
+        }]
+    );
+    let mut conn_asleep = vec![0u8; 65];
+    conn_asleep[..6].copy_from_slice(&[0x00, 0x46, 0x00, 0x00, 0x01, 0x00]);
+    assert!(
+        asleep_hub
+            .handle(
+                HubInput::Report {
+                    collection: CMD,
+                    origin: ReportOrigin::Input,
+                    bytes: conn_asleep,
+                },
+                120,
+            )
+            .is_empty()
+    );
+    assert!(asleep_hub.handle(HubInput::RefreshNow, 5_000).is_empty());
+    assert!(asleep_hub.handle(HubInput::Resume, 6_000).is_empty());
+
+    let mut wake_evt = vec![0u8; 65];
+    wake_evt[..6].copy_from_slice(&[0x00, 0xFF, 0x03, 0x01, 0x00, 0x01]);
+    assert_eq!(
+        asleep_hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: wake_evt,
+            },
+            10_000,
+        ),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: req_conn,
+            deadline: None,
+            set_id: None,
+        }]
+    );
 }
