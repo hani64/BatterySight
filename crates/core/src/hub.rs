@@ -673,7 +673,29 @@ impl Hub {
         let Some(grant) = grant else {
             return;
         };
+        self.sync_audio_clock(gid, now);
         self.deliver_grant(gid, grant, now, pass);
+    }
+
+    fn sync_audio_clock(&mut self, gid: GroupId, now: Ms) {
+        let Some(group_key) = self
+            .engines
+            .get(&gid)
+            .filter(|slot| slot.engine.audio_discovery_gap_ms().is_some())
+            .map(|slot| slot.key.clone())
+        else {
+            return;
+        };
+        self.scheduler.note_read(&group_key, now);
+        let owned: Vec<DeviceKey> = self
+            .owners
+            .iter()
+            .filter(|(_, groups)| groups.last().is_some_and(|owner| owner.group == gid))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for owned_key in owned {
+            self.scheduler.note_read(&owned_key, now);
+        }
     }
 
     fn deliver_grant(&mut self, gid: GroupId, mut grant: Grant, now: Ms, pass: &mut Pass) {
@@ -905,6 +927,7 @@ impl Hub {
 
                     if update.level.is_some() {
                         self.scheduler.note_read(&update.key, now);
+                        self.sync_audio_clock(gid, now);
                     }
                     if let Some(state) = self.states.get_mut(&update.key) {
                         state.apply(&update, now);
@@ -926,11 +949,7 @@ impl Hub {
                         if presence == Presence::Offline {
                             pass.changed |= state.charge != Charge::Unknown;
                             state.charge = Charge::Unknown;
-                            if let Some(slot) = self.engines.get(&gid)
-                                && slot.engine.audio_discovery_gap_ms().is_some()
-                            {
-                                self.scheduler.note_read(&slot.key, now);
-                            }
+                            self.sync_audio_clock(gid, now);
                         }
                     }
                 }

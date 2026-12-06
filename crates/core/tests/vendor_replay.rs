@@ -4799,9 +4799,94 @@ fn corsair_bragi_headset_hw_get_push_and_offline_replay() {
     assert_eq!(recovered[0].level, Some(Level::Percent(85)));
     assert_eq!(recovered[0].charge, Charge::Discharging);
     assert_eq!(recovered[0].source, Source::Query);
+    let dev_key = recovered[0].key.clone();
+    assert_eq!(bragi_hub.keys_of(GroupId(14)), vec![dev_key.clone()]);
+
+    let next_poll = bragi_hub
+        .audio_ready_at(&dev_key)
+        .expect("online bragi headset has audio poll deadline");
     assert_eq!(
-        bragi_hub.keys_of(GroupId(14)),
-        vec![recovered[0].key.clone()]
+        bragi_hub.handle(HubInput::Activity(dev_key.clone()), next_poll),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: req_charge.clone(),
+            deadline: None,
+            set_id: None,
+        }]
+    );
+    assert_eq!(
+        bragi_hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: offline_reply.clone(),
+            },
+            next_poll + 10,
+        ),
+        [HubOutput::StateChanged]
+    );
+    assert_eq!(bragi_hub.snapshot()[0].presence, Presence::Offline);
+
+    let (group_key, group_ready) = bragi_hub
+        .keys_of(GroupId(14))
+        .into_iter()
+        .find_map(|k| bragi_hub.audio_ready_at(&k).map(|at| (k, at)))
+        .expect("offline bragi headset exposes group key for audio rediscovery");
+    assert_eq!(
+        bragi_hub.handle(HubInput::Activity(group_key), group_ready),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: req_charge.clone(),
+            deadline: None,
+            set_id: None,
+        }]
+    );
+    assert!(
+        bragi_hub
+            .handle(HubInput::Tick, group_ready + 2_500)
+            .is_empty()
+    );
+    let mut wake_chg_notify = vec![0u8; 64];
+    wake_chg_notify[..6].copy_from_slice(&[0x03, 0x01, 0x01, 0x10, 0x00, 0x01]);
+    assert_eq!(
+        bragi_hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: wake_chg_notify,
+            },
+            group_ready + 3_000,
+        ),
+        [HubOutput::StateChanged]
+    );
+    assert_eq!(bragi_hub.snapshot()[0].presence, Presence::Online);
+    assert_eq!(bragi_hub.snapshot()[0].charge, Charge::Charging);
+    assert_eq!(bragi_hub.keys_of(GroupId(14)), vec![dev_key.clone()]);
+    assert_eq!(
+        bragi_hub.audio_ready_at(&dev_key),
+        Some(group_ready + 300_000)
+    );
+    assert!(
+        bragi_hub
+            .handle(HubInput::Activity(dev_key.clone()), group_ready + 3_000)
+            .is_empty()
+    );
+    assert!(
+        bragi_hub
+            .handle(HubInput::Activity(dev_key.clone()), group_ready + 299_999)
+            .is_empty()
+    );
+    assert_eq!(
+        bragi_hub.handle(HubInput::Activity(dev_key), group_ready + 300_000),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: req_charge.clone(),
+            deadline: None,
+            set_id: None,
+        }]
     );
 
     let offline_start = HidGroup {
