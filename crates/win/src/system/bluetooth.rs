@@ -336,51 +336,65 @@ fn instance_ids() -> Result<Vec<u16>> {
     Err(ERROR_INSUFFICIENT_BUFFER.to_hresult().into())
 }
 
-fn read_groups(metadata_only: bool) -> Result<BTreeMap<ContainerId, Group>> {
-    let ids = instance_ids()?;
+fn read_node(id: &[u16], role: NodeRole, metadata_only: bool) -> Result<Option<Node>> {
+    let (node, present) = match locate(id, CM_LOCATE_DEVNODE_NORMAL)? {
+        Some(node) => (node, true),
+        None => match locate(id, CM_LOCATE_DEVNODE_PHANTOM)? {
+            Some(node) => (node, false),
+            None => return Ok(None),
+        },
+    };
+    let Some(container) = node_container(node)? else {
+        return Ok(None);
+    };
+    let name = friendly_name(node)?;
+    let mut entry = Node {
+        container,
+        role,
+        name,
+        present,
+        ..Node::default()
+    };
+    if metadata_only {
+        entry.has_property = property(node, &BATTERY, &mut [])?.is_some();
+    } else {
+        let mut value = [0];
+        entry.level = property(node, &BATTERY, &mut value)?
+            .and_then(|(kind, size)| battery_level(kind, size, value[0]));
+        if role.peer() {
+            entry.connected = property(node, &IS_CONNECTED, &mut value)?
+                == Some((DEVPROP_TYPE_BOOLEAN, 1))
+                && value[0] == 0xff;
+            let mut class = [0; 4];
+            if property(node, &CLASS_OF_DEVICE, &mut class)? == Some((DEVPROP_TYPE_UINT32, 4)) {
+                entry.kind = device_kind(u32::from_le_bytes(class));
+            }
+        }
+    }
+    Ok(Some(entry))
+}
+
+fn collect_groups(
+    ids: &[u16],
+    mut read: impl FnMut(&[u16], NodeRole) -> Result<Option<Node>>,
+) -> BTreeMap<ContainerId, Group> {
     let mut groups = BTreeMap::new();
     for id in ids
         .split_inclusive(|&unit| unit == 0)
         .take_while(|id| id.len() > 1)
     {
         let Some(role) = node_role(id) else { continue };
-
-        let (node, present) = match locate(id, CM_LOCATE_DEVNODE_NORMAL)? {
-            Some(node) => (node, true),
-            None => match locate(id, CM_LOCATE_DEVNODE_PHANTOM)? {
-                Some(node) => (node, false),
-                None => continue,
-            },
-        };
-        let Some(container) = node_container(node)? else {
+        let Ok(Some(entry)) = read(id, role) else {
             continue;
         };
-        let name = friendly_name(node)?;
-        let mut entry = Node {
-            container,
-            role,
-            name,
-            present,
-            ..Node::default()
-        };
-        if metadata_only {
-            entry.has_property = property(node, &BATTERY, &mut [])?.is_some();
-        } else {
-            let mut value = [0];
-            entry.level = property(node, &BATTERY, &mut value)?
-                .and_then(|(kind, size)| battery_level(kind, size, value[0]));
-            if role.peer() {
-                entry.connected = property(node, &IS_CONNECTED, &mut value)?
-                    == Some((DEVPROP_TYPE_BOOLEAN, 1))
-                    && value[0] == 0xff;
-                let mut class = [0; 4];
-                if property(node, &CLASS_OF_DEVICE, &mut class)? == Some((DEVPROP_TYPE_UINT32, 4)) {
-                    entry.kind = device_kind(u32::from_le_bytes(class));
-                }
-            }
-        }
         add_node(&mut groups, entry);
     }
+    groups
+}
+
+fn read_groups(metadata_only: bool) -> Result<BTreeMap<ContainerId, Group>> {
+    let ids = instance_ids()?;
+    let mut groups = collect_groups(&ids, |id, role| read_node(id, role, metadata_only));
     if !metadata_only {
         for id in ids
             .split_inclusive(|&unit| unit == 0)
@@ -1087,5 +1101,50 @@ mod tests {
         assert!(source.take_due(60_000));
         source.reconcile(Ok(classic(false, Some(99))), 60_000, &hub);
         assert_eq!(source.deadline(), None, "idle discovery does not poll");
+    }
+
+    #[test]
+    fn per_devnode_error_does_not_abort_healthy_bluetooth_nodes() {
+        let mut ids: Vec<u16> = Vec::new();
+        for s in [
+            r"BTHENUM\DEV_111111111111\8&1&0",
+            r"BTHENUM\DEV_222222222222\8&1&0",
+        ] {
+            ids.extend(s.encode_utf16());
+            ids.push(0);
+        }
+        ids.push(0);
+        let groups = collect_groups(&ids, |id, role| {
+            let text = String::from_utf16_lossy(id);
+            if text.contains("111111111111") {
+                return Err(windows::core::Error::from_hresult(E_FAIL));
+            }
+            Ok(Some(Node {
+                container: [0x22; 16],
+                role,
+                name: Some("Healthy Headset".into()),
+                level: Some(85),
+                connected: true,
+                present: true,
+                ..Node::default()
+            }))
+        });
+        assert_eq!(groups.len(), 1);
+        let obs = groups.into_values().next().unwrap().observation([0x22; 16]);
+        assert_eq!(obs.name, "Healthy Headset");
+        assert_eq!(obs.level, Some(85));
+    }
+
+    #[test]
+    fn failed_scan_during_pending_follow_up_keeps_earlier_follow_up_deadline() {
+        let mut source = Source::default();
+        let hub = Hub::new(Catalog::builtin(), Policy::default());
+        source.request(0, true);
+        assert!(source.take_due(0));
+        source.reconcile(Err(windows::core::Error::from_hresult(E_FAIL)), 0, &hub);
+        assert_eq!(source.deadline(), Some(4_000));
+        assert!(source.take_due(4_000));
+        source.reconcile(Ok(classic(true, Some(72))), 4_000, &hub);
+        assert_eq!(source.deadline(), Some(15_000));
     }
 }
