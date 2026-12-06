@@ -14,6 +14,9 @@ on:
       - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml
+      - crates/app/build.rs
+      - crates/app/batterysight.rc
+      - assets/icon/**
 
 permissions:
   contents: read
@@ -52,6 +55,13 @@ jobs:
           if ($imports -match 'VCRUNTIME[0-9_]*\.dll|MSVCP[0-9_]*\.dll') { throw 'batterysight.exe imports the MSVC runtime' }
           $headers = dumpbin /nologo /headers $exe | Out-String
           if ($headers -notmatch '8664 machine \(x64\)') { throw 'batterysight.exe is not x64' }
+      - name: Smoke test (--version)
+        run: |
+          $exe = 'target\x86_64-pc-windows-msvc\release\batterysight.exe'
+          $expected = 'batterysight ' + ((cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json).packages | Where-Object name -eq 'batterysight').version
+          $out = (& $exe --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "batterysight.exe --version exited with $LASTEXITCODE" }
+          if ($out -ne $expected) { throw "expected '$expected', got '$out'" }
       - name: Package
         run: |
           $name = if ($env:GITHUB_REF -like 'refs/tags/v*') { $env:GITHUB_REF_NAME } else { "dev-$($env:GITHUB_SHA.Substring(0, 7))" }

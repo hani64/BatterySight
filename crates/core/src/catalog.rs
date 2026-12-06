@@ -636,4 +636,70 @@ source = "test"
             }
         }
     }
+
+    #[test]
+    fn builtin_catalog_invariants_hold() {
+        let cat = Catalog::builtin();
+        for f in cat.families() {
+            if f.status == Verification::CommunityTested {
+                assert!(
+                    f.source.contains("https://"),
+                    "community-tested family {f:?} must link to a report"
+                );
+            }
+        }
+        for d in cat.devices() {
+            if let Some(curve) = d.quirks.voltage_curve.as_deref() {
+                assert!(
+                    crate::engines::hidpp::curves::curve_by_name(curve).is_some(),
+                    "{} references unknown voltage_curve {curve:?}",
+                    d.name
+                );
+            }
+            if d.status == Verification::CommunityTested {
+                assert!(
+                    d.source.contains("https://"),
+                    "community-tested device {} must link to a report",
+                    d.name
+                );
+            }
+            match d.engine {
+                EngineKind::Hidpp => {
+                    assert!(d.rapoo.is_none(), "{} has rapoo config", d.name);
+                    assert!(d.steelseries.is_none(), "{} has steelseries config", d.name);
+                    assert!(d.hyperx.is_none(), "{} has hyperx config", d.name);
+                }
+                EngineKind::Rapoo => {
+                    assert!(d.rapoo.is_some(), "{} missing rapoo config", d.name);
+                    assert!(d.receive.is_some(), "{} missing receive selector", d.name);
+                    assert!(d.send.is_none(), "{} must not define send selector", d.name);
+                    assert!(d.steelseries.is_none(), "{} has steelseries config", d.name);
+                    assert!(d.hyperx.is_none(), "{} has hyperx config", d.name);
+                }
+                EngineKind::Steelseries => {
+                    assert!(
+                        d.steelseries.is_some(),
+                        "{} missing steelseries config",
+                        d.name
+                    );
+                    assert!(d.receive.is_some(), "{} missing receive selector", d.name);
+                    assert!(d.send.is_some(), "{} missing send selector", d.name);
+                    assert!(d.rapoo.is_none(), "{} has rapoo config", d.name);
+                    assert!(d.hyperx.is_none(), "{} has hyperx config", d.name);
+                }
+                EngineKind::Hyperx => {
+                    assert!(d.hyperx.is_some(), "{} missing hyperx config", d.name);
+                    assert!(d.send.is_some(), "{} missing send selector", d.name);
+                    assert!(d.rapoo.is_none(), "{} has rapoo config", d.name);
+                    assert!(d.steelseries.is_none(), "{} has steelseries config", d.name);
+                }
+                EngineKind::Sonix => {
+                    assert!(d.send.is_some(), "{} missing send selector", d.name);
+                    assert!(d.rapoo.is_none(), "{} has rapoo config", d.name);
+                    assert!(d.steelseries.is_none(), "{} has steelseries config", d.name);
+                    assert!(d.hyperx.is_none(), "{} has hyperx config", d.name);
+                }
+            }
+        }
+    }
 }
