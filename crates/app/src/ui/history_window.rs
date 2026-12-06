@@ -1,19 +1,3 @@
-//! The battery history window: a normal top-level window (not a taskbar child) with the
-//! devices in a list, 24 h / 7 d / 30 d buttons, the chart of the device chosen and its
-//! time-left estimate. One at a time: opening it again brings it to the front; it closes
-//! with the app.
-//!
-//! It runs on its own thread with its own message loop, so nothing it does — painting,
-//! or a modal loop such as holding a caption button, which dispatches no timers — can hold
-//! up the UI thread, whose widgets share Explorer's input queue and beat the watchdog. The
-//! UI thread only sends it data ([`open`], [`update`]): a copy of the history when it
-//! opens, then the samples recorded since, through a channel and a posted message. It
-//! never waits on the window's thread, except for a bounded wait at exit ([`close`]). The
-//! window's procedure works on its own copy only: it never touches the UI state and never
-//! reads the disk. Its state is borrowed only for short stretches that call nothing that
-//! dispatches messages; calls that do (creating, showing, destroying, `SetWindowPos`,
-//! filling the list) run with it released.
-
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -55,47 +39,42 @@ use windows::core::{PCWSTR, w};
 use super::{HISTORY_CLASS, chart, hinstance, unix_now_ms};
 
 const HOUR: Duration = Duration::from_secs(3600);
-/// The time windows offered, left to right; the first is shown at first.
+
 const RANGES: [(PCWSTR, Duration); 3] = [
     (w!("24 h"), HOUR.saturating_mul(24)),
     (w!("7 d"), HOUR.saturating_mul(24 * 7)),
     (w!("30 d"), HOUR.saturating_mul(24 * 30)),
 ];
 const ID_LIST: i32 = 100;
-/// The first range button; the others follow.
+
 const ID_RANGE: i32 = 101;
-/// `BST_CHECKED` (defined by the `windows` crate's Controls feature only).
+
 const BST_CHECKED: usize = 1;
-/// Updates from the UI thread are queued (posted to the window by [`WindowThread::send`]).
+
 const WM_APP_UPDATES: u32 = WM_APP + 1;
-/// How long [`close`] waits for the window's thread to end.
+
 const CLOSE_WAIT: Duration = Duration::from_secs(1);
 
 const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_OVERLAPPEDWINDOW.0 | WS_CLIPCHILDREN.0);
-/// A control parent: the keyboard moves between the list and the buttons.
+
 const EX_STYLE: WINDOW_EX_STYLE = WS_EX_CONTROLPARENT;
-/// Client size at first, and the smallest window size, at 96 DPI.
+
 const START_SIZE: (i32, i32) = (760, 420);
 const MIN_SIZE: (i32, i32) = (560, 320);
 
 thread_local! {
-    /// The window's thread, as the UI thread knows it; used on the UI thread only.
+
     static THREAD: RefCell<Option<WindowThread>> = const { RefCell::new(None) };
-    /// The window's state, on the window's own thread.
+
     static WINDOW: RefCell<Option<Window>> = const { RefCell::new(None) };
 }
 
-/// A device in the window's list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
     pub key: DeviceKey,
     pub name: String,
 }
 
-/// The devices to list: the snapshot's in the user's order, hidden and offline ones
-/// included, then devices with readings in the history that are not in the snapshot, by
-/// their last seen name ([`Settings::names`]), else by key; session breaks alone do not
-/// list a device.
 pub fn devices(
     states: &[DeviceState],
     settings: &Settings,
@@ -124,31 +103,27 @@ pub fn devices(
     list
 }
 
-/// What the UI thread sends the window.
 enum Update {
-    /// Come to the front, with these devices.
     Show(Vec<Device>),
-    /// The devices now, and the samples recorded since the last update.
+
     Data {
         devices: Vec<Device>,
         samples: Vec<Sample>,
     },
-    /// The app is ending.
+
     Close,
 }
 
-/// The window's thread, from the UI thread.
 struct WindowThread {
     updates: Sender<Update>,
-    /// The window, once created (0 before and after), for posting [`WM_APP_UPDATES`].
+
     hwnd: Arc<AtomicIsize>,
-    /// Closed when the thread ends (the window was closed, or never created).
+
     done: Receiver<()>,
     thread: JoinHandle<()>,
 }
 
 impl WindowThread {
-    /// Starts the thread, which creates and shows the window with `devices` and `history`.
     fn start(devices: Vec<Device>, history: HashMap<DeviceKey, Vec<Sample>>) -> Option<Self> {
         let (updates, queue) = mpsc::channel();
         let (done_tx, done) = mpsc::channel::<()>();
@@ -173,15 +148,12 @@ impl WindowThread {
         matches!(self.done.try_recv(), Err(TryRecvError::Empty))
     }
 
-    /// Queues `update` and posts [`WM_APP_UPDATES`] to the window. Before the window
-    /// exists nothing is posted: the thread takes what is queued once it has made it.
     fn send(&self, update: Update) {
         if self.updates.send(update).is_err() {
             return;
         }
         let hwnd = self.hwnd.load(Ordering::SeqCst);
         if hwnd != 0 {
-            // SAFETY: no pointers involved; a window just destroyed only makes it fail.
             let _ = unsafe {
                 PostMessageW(
                     Some(HWND(hwnd as *mut c_void)),
@@ -194,28 +166,22 @@ impl WindowThread {
     }
 }
 
-/// Runs `f` on the window's thread as the UI thread knows it; `None` when it is borrowed.
 fn with_thread<R>(f: impl FnOnce(&mut Option<WindowThread>) -> R) -> Option<R> {
     THREAD.with(|cell| cell.try_borrow_mut().ok().map(|mut t| f(&mut t)))
 }
 
-/// Opens the window with `devices` and a copy of `history`, or brings the open one to the
-/// front with `devices` (it has the history already). From the UI thread.
 pub fn open(devices: Vec<Device>, history: &HashMap<DeviceKey, Vec<Sample>>) {
     with_thread(|thread| match thread.as_ref().filter(|t| t.alive()) {
         Some(t) => t.send(Update::Show(devices)),
-        // A thread that ended is dropped, so detached: it is finishing on its own.
+
         None => *thread = WindowThread::start(devices, history.clone()),
     });
 }
 
-/// Whether the window is open (or opening). From the UI thread.
 pub fn is_open() -> bool {
     with_thread(|thread| thread.as_ref().is_some_and(WindowThread::alive)).unwrap_or(false)
 }
 
-/// Gives the open window the current `devices` and the samples just recorded. From the UI
-/// thread.
 pub fn update(devices: Vec<Device>, samples: &[Sample]) {
     with_thread(|thread| {
         if let Some(t) = thread.as_ref().filter(|t| t.alive()) {
@@ -227,21 +193,17 @@ pub fn update(devices: Vec<Device>, samples: &[Sample]) {
     });
 }
 
-/// Closes the window, if open, and waits at most 1 s for its thread to end (past that it
-/// ends with the process). From the UI thread, at exit.
 pub fn close() {
     let Some(Some(t)) = with_thread(Option::take) else {
         return;
     };
     t.send(Update::Close);
-    // The thread closes `done` only as it ends.
+
     if t.done.recv_timeout(CLOSE_WAIT) == Err(RecvTimeoutError::Disconnected) {
         let _ = t.thread.join();
     }
 }
 
-/// The window's thread: creates and shows the window, then runs its message loop until
-/// the window is destroyed.
 fn run(
     devices: Vec<Device>,
     history: HashMap<DeviceKey, Vec<Sample>>,
@@ -264,7 +226,7 @@ fn run(
     set_font(hwnd);
     set_devices(hwnd, devices);
     layout(hwnd);
-    // SAFETY: our own window and its button.
+
     unsafe {
         if let Ok(first) = GetDlgItem(Some(hwnd), ID_RANGE) {
             SendMessageW(first, BM_SETCHECK, Some(WPARAM(BST_CHECKED)), None);
@@ -273,14 +235,11 @@ fn run(
         let _ = SetForegroundWindow(hwnd);
     }
     slot.store(hwnd.0 as isize, Ordering::SeqCst);
-    // What was sent before the window existed (and so not posted).
+
     take_updates(hwnd);
     let mut msg = MSG::default();
-    // SAFETY: `msg` outlives each call. GetMessageW returns -1 on error, 0 on WM_QUIT
-    // (posted when the window is destroyed).
+
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
-        // SAFETY: `msg` came from GetMessageW; the dialog keys (Tab, arrows, Esc) are
-        // handled by IsDialogMessageW.
         unsafe {
             if !IsDialogMessageW(hwnd, &msg).as_bool() {
                 let _ = TranslateMessage(&msg);
@@ -289,18 +248,17 @@ fn run(
         }
     }
     slot.store(0, Ordering::SeqCst);
-    // The controls are gone: the font can go.
+
     WINDOW.with(|cell| cell.borrow_mut().take());
 }
 
-/// Carries out the updates queued by the UI thread.
 fn take_updates(hwnd: HWND) {
     while let Some(Ok(update)) = with_window(|w| w.queue.try_recv()) {
         match update {
             Update::Show(devices) => {
                 set_devices(hwnd, devices);
                 invalidate(hwnd);
-                // SAFETY: our own window.
+
                 unsafe {
                     if IsIconic(hwnd).as_bool() {
                         let _ = ShowWindow(hwnd, SW_RESTORE);
@@ -316,7 +274,6 @@ fn take_updates(hwnd: HWND) {
                 }
             }
             Update::Close => {
-                // SAFETY: our own window; WM_DESTROY ends the message loop.
                 let _ = unsafe { DestroyWindow(hwnd) };
                 return;
             }
@@ -325,47 +282,40 @@ fn take_updates(hwnd: HWND) {
 }
 
 struct Window {
-    /// The message font for the window's DPI, used by the controls and the text.
     font: Option<HFONT>,
-    /// In list order.
+
     devices: Vec<Device>,
     selected: Option<DeviceKey>,
-    /// Index into [`RANGES`].
+
     range: usize,
     history: HashMap<DeviceKey, Vec<Sample>>,
-    /// Updates from the UI thread.
+
     queue: Receiver<Update>,
 }
 
 impl Drop for Window {
     fn drop(&mut self) {
         if let Some(font) = self.font.take() {
-            // SAFETY: our font; dropped after the window and its controls are destroyed.
             let _ = unsafe { DeleteObject(font.into()) };
         }
     }
 }
 
-/// Runs `f` on the window's state; `None` when it is closed or borrowed.
 fn with_window<R>(f: impl FnOnce(&mut Window) -> R) -> Option<R> {
     WINDOW.with(|cell| cell.try_borrow_mut().ok()?.as_mut().map(f))
 }
 
 fn invalidate(hwnd: HWND) {
-    // SAFETY: our own window; only queues a paint.
     let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
 }
 
-/// `value` at 96 DPI, at `dpi`.
 fn scale(value: i32, dpi: u32) -> i32 {
     value * dpi as i32 / 96
 }
 
-/// Creates the window and its controls, centred on the monitor with the cursor (where the
-/// menu was), sized for that monitor's DPI; hidden.
 fn create() -> Option<HWND> {
     let instance = hinstance();
-    // SAFETY: literal strings; `cursor`, `info`, `frame` outlive the calls using them.
+
     unsafe {
         let mut cursor = POINT::default();
         let _ = GetCursorPos(&mut cursor);
@@ -442,7 +392,6 @@ fn create() -> Option<HWND> {
     }
 }
 
-/// Creates a visible child control of `parent` with `id`; placed by [`layout`].
 fn child(
     parent: HWND,
     class: PCWSTR,
@@ -451,7 +400,6 @@ fn child(
     ex_style: WINDOW_EX_STYLE,
     id: i32,
 ) -> bool {
-    // SAFETY: literal strings; `parent` is our window.
     unsafe {
         CreateWindowExW(
             ex_style,
@@ -471,7 +419,6 @@ fn child(
     .is_ok()
 }
 
-/// Where the controls, the time-left line and the chart go in a `client` area at `dpi`.
 struct Areas {
     list: RECT,
     ranges: [RECT; RANGES.len()],
@@ -513,9 +460,7 @@ fn areas(client: RECT, dpi: u32) -> Areas {
     }
 }
 
-/// Places the controls for the window's size and DPI.
 fn layout(hwnd: HWND) {
-    // SAFETY: our own window and its controls; `client` outlives the call.
     unsafe {
         let mut client = RECT::default();
         let _ = GetClientRect(hwnd, &mut client);
@@ -542,10 +487,7 @@ fn layout(hwnd: HWND) {
     }
 }
 
-/// Gives the window and its controls the message font for its DPI.
 fn set_font(hwnd: HWND) {
-    // SAFETY: `metrics` outlives the calls; the old font is deleted only once no control
-    // uses it.
     unsafe {
         let mut metrics = NONCLIENTMETRICSW {
             cbSize: size_of::<NONCLIENTMETRICSW>() as u32,
@@ -585,8 +527,6 @@ fn set_font(hwnd: HWND) {
     }
 }
 
-/// Lists `devices` if they changed, keeping the device chosen if it is still listed (else
-/// choosing the first).
 fn set_devices(hwnd: HWND, devices: Vec<Device>) {
     let changed = with_window(|w| {
         if w.devices == devices {
@@ -610,7 +550,7 @@ fn set_devices(hwnd: HWND, devices: Vec<Device>) {
     let Some(Some((names, at))) = changed else {
         return;
     };
-    // SAFETY: our own list box; each name outlives the call that copies it.
+
     unsafe {
         let Ok(list) = GetDlgItem(Some(hwnd), ID_LIST) else {
             return;
@@ -635,28 +575,23 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// The window procedure, on the window's thread. It handles input, paint, DPI changes and
-/// the UI thread's updates on the window's own state (see the module doc).
 pub unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_SIZE => {
             layout(hwnd);
             invalidate(hwnd);
         }
-        WM_GETMINMAXINFO => {
-            // SAFETY: WM_GETMINMAXINFO's lparam points to a MINMAXINFO; our own window.
-            unsafe {
-                let dpi = GetDpiForWindow(hwnd).max(96);
-                let info = &mut *(lp.0 as *mut MINMAXINFO);
-                info.ptMinTrackSize = POINT {
-                    x: scale(MIN_SIZE.0, dpi),
-                    y: scale(MIN_SIZE.1, dpi),
-                };
-            }
-        }
+        WM_GETMINMAXINFO => unsafe {
+            let dpi = GetDpiForWindow(hwnd).max(96);
+            let info = &mut *(lp.0 as *mut MINMAXINFO);
+            info.ptMinTrackSize = POINT {
+                x: scale(MIN_SIZE.0, dpi),
+                y: scale(MIN_SIZE.1, dpi),
+            };
+        },
         WM_DPICHANGED => {
             set_font(hwnd);
-            // SAFETY: WM_DPICHANGED's lparam points to the suggested window rectangle.
+
             unsafe {
                 let r = *(lp.0 as *const RECT);
                 let _ = SetWindowPos(
@@ -672,13 +607,12 @@ pub unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
         }
         WM_COMMAND => command(hwnd, (wp.0 & 0xFFFF) as i32, ((wp.0 >> 16) & 0xFFFF) as u32),
         WM_PAINT => paint(hwnd),
-        // Paint covers everything.
+
         WM_ERASEBKGND => return LRESULT(1),
         WM_APP_UPDATES => take_updates(hwnd),
-        // Ends the window's message loop; its state goes with the loop.
-        // SAFETY: no pointers involved.
+
         WM_DESTROY => unsafe { PostQuitMessage(0) },
-        // SAFETY: forwarding this window's own message.
+
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
     LRESULT(0)
@@ -686,7 +620,6 @@ pub unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
 
 fn command(hwnd: HWND, id: i32, code: u32) {
     if id == ID_LIST && code == LBN_SELCHANGE {
-        // SAFETY: our own list box.
         let at = unsafe { GetDlgItem(Some(hwnd), ID_LIST) }
             .map(|list| unsafe { SendMessageW(list, LB_GETCURSEL, None, None) }.0);
         with_window(|w| {
@@ -701,17 +634,11 @@ fn command(hwnd: HWND, id: i32, code: u32) {
         with_window(|w| w.range = (id - ID_RANGE) as usize);
         invalidate(hwnd);
     } else if id == IDCANCEL.0 {
-        // Esc.
-        // SAFETY: our own window; WM_DESTROY ends the message loop.
         let _ = unsafe { DestroyWindow(hwnd) };
     }
 }
 
-/// Paints the time-left line and the chart through a memory bitmap (no flicker); the
-/// controls are clipped out (`WS_CLIPCHILDREN`).
 fn paint(hwnd: HWND) {
-    // SAFETY: our own window; BeginPaint is paired with EndPaint, the memory DC and bitmap
-    // are made, deselected and deleted here.
     unsafe {
         let mut ps = PAINTSTRUCT::default();
         let dc = BeginPaint(hwnd, &mut ps);
@@ -739,7 +666,6 @@ fn paint(hwnd: HWND) {
 }
 
 impl Window {
-    /// The time-left line and the chart of the device chosen, on `dc`.
     fn draw(&self, dc: HDC, a: &Areas) {
         let samples = self
             .selected
@@ -751,8 +677,7 @@ impl Window {
         } else {
             "No devices yet".to_owned()
         };
-        // SAFETY: GDI calls on the caller's memory DC; the font is ours and alive, and is
-        // selected out again before returning.
+
         unsafe {
             let original = self.font.map(|font| SelectObject(dc, font.into()));
             SetBkMode(dc, TRANSPARENT);
@@ -815,7 +740,7 @@ mod tests {
             order: vec![DeviceKey("c".into())],
             ..Settings::default()
         };
-        // Hidden devices are listed: hiding is for the taskbar only.
+
         settings.set_hidden(&DeviceKey("a".into()), true);
         let history = HashMap::from([
             (DeviceKey("z".into()), vec![sample("z")]),
@@ -826,10 +751,9 @@ mod tests {
             .into_iter()
             .map(|d| d.name)
             .collect();
-        // Devices not connected now, whose names were never seen, are listed by key.
+
         assert_eq!(names, ["K400", "G305", "PRO X", "y", "z"]);
 
-        // With a remembered name, by that name; a connected device by its current one.
         settings
             .names
             .insert(DeviceKey("z".into()), "Galaxy Buds2".into());

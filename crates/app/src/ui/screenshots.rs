@@ -1,14 +1,3 @@
-//! Renders the README's screenshots with the app's own drawing code, at 2× (192 DPI), from
-//! demo devices and a demo day of history. Not a test of behaviour: run it on purpose with
-//!
-//! ```text
-//! cargo test -p batterysight screenshots -- --ignored
-//! ```
-//!
-//! It writes raw images to `target/screenshots` (each `name.bgra`, premultiplied BGRA rows,
-//! with `name.txt` holding `width height`); `assets/screenshots/compose.py` turns them into
-//! the PNGs the README shows.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -28,9 +17,8 @@ use windows::core::w;
 
 use super::{chart, render, view};
 
-/// 2× the 96-DPI baseline: crisp on high-density screens and when scaled down.
 const DPI: u32 = 192;
-/// The Windows 11 taskbar's height at 96 DPI.
+
 const TASKBAR_PX: i32 = 48;
 const HOUR: u64 = 3_600_000;
 const MIN: u64 = 60_000;
@@ -53,7 +41,6 @@ fn device(name: &str, kind: DeviceKind, level: u8, charge: Charge, reports: bool
     }
 }
 
-/// The demo devices on the taskbar: a headset, a mouse and a charging controller.
 fn devices() -> Vec<DeviceState> {
     vec![
         device(
@@ -80,8 +67,6 @@ fn devices() -> Vec<DeviceState> {
     ]
 }
 
-/// A mouse's last 24 hours: charged overnight from 34 % to full, then used through the day
-/// down to 70 % now, with a reading at each 1 % step.
 fn demo_day(now: u64) -> Vec<Sample> {
     let key = DeviceKey("demo:mouse".into());
     let sample = |at: u64, level: u8, charge: Charge| Sample {
@@ -95,7 +80,7 @@ fn demo_day(now: u64) -> Vec<Sample> {
     };
     let start = now - 24 * HOUR;
     let mut samples = Vec::new();
-    // 0–1.5 h: the evening before, in use, 40 % down to 34 %.
+
     for (i, level) in (34..=40).rev().enumerate() {
         samples.push(sample(
             start + i as u64 * 15 * MIN,
@@ -103,7 +88,7 @@ fn demo_day(now: u64) -> Vec<Sample> {
             Charge::Discharging,
         ));
     }
-    // 1.5–4 h: on the cable, 34 % to 100 %.
+
     let charge_from = start + 90 * MIN;
     for (i, level) in (34..=100).step_by(3).enumerate() {
         samples.push(sample(
@@ -113,8 +98,7 @@ fn demo_day(now: u64) -> Vec<Sample> {
         ));
     }
     samples.push(sample(start + 4 * HOUR, 100, Charge::Full));
-    // 5–24 h: unplugged and used, 99 % down to 70 % now: one reading per 1 % step, spread
-    // over the day and closer together in the busy afternoon.
+
     let used_from = start + 5 * HOUR;
     let weights: Vec<u64> = (0..30)
         .map(|i| if (8..20).contains(&i) { 2 } else { 3 })
@@ -128,16 +112,12 @@ fn demo_day(now: u64) -> Vec<Sample> {
     samples
 }
 
-/// Writes `pixels` (BGRA rows) as `name.bgra` with `name.txt` = `width height`.
 fn save(dir: &Path, name: &str, width: i32, height: i32, pixels: &[u8]) {
     fs::write(dir.join(format!("{name}.bgra")), pixels).unwrap();
     fs::write(dir.join(format!("{name}.txt")), format!("{width} {height}")).unwrap();
 }
 
-/// The pixels of the DIB selected in `dc`.
 fn dib_pixels(dc: HDC) -> (i32, i32, Vec<u8>) {
-    // SAFETY: `dc` is a live memory DC with a 32-bit top-down DIB section selected; the
-    // section's bits stay alive while it is selected, and GDI is flushed before reading.
     unsafe {
         let _ = GdiFlush();
         let bitmap = GetCurrentObject(dc, OBJ_BITMAP);
@@ -185,14 +165,11 @@ fn screenshots() {
         save(&dir, &format!("card-{theme}"), w, h, &pixels);
     }
 
-    // The history chart, as the window draws it at 192 DPI.
     let now = super::unix_now_ms();
     let day = Duration::from_secs(24 * 3600);
     render_chart(&dir, "chart", &demo_day(now), day, (656, 413), DPI);
 }
 
-/// Paints `samples` over `window` with [`chart::paint`] into a `size` (96-DPI pixels) chart
-/// at `dpi`, in the history window's 9 pt Segoe UI, and saves it as `name`.
 fn render_chart(
     dir: &Path,
     name: &str,
@@ -202,8 +179,7 @@ fn render_chart(
     dpi: u32,
 ) {
     let (width, height) = (size.0 * dpi as i32 / 96, size.1 * dpi as i32 / 96);
-    // SAFETY: a memory DC with its own DIB section and font, all deleted below; the bits
-    // pointer is written by CreateDIBSection and stays valid while the section lives.
+
     unsafe {
         let dc = CreateCompatibleDC(None);
         let info = BITMAPINFO {
@@ -255,10 +231,6 @@ fn render_chart(
     }
 }
 
-/// Renders the history in `BATTERYSIGHT_HISTORY` (a `history.tsv`; read only) through the
-/// chart, every device over 24 hours, 7 days and 30 days, at the window's 96-DPI size, into
-/// `target/screenshots/<BATTERYSIGHT_PREVIEW or "preview">`: a before/after check of chart
-/// changes on real data.
 #[test]
 #[ignore = "renders real history for a visual check; run on purpose"]
 fn chart_previews() {

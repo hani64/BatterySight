@@ -1,12 +1,3 @@
-//! One-thread I/O completion port reactor for HID reports and posted events.
-//!
-//! Each opened handle has a distinct completion key, and each overlapped operation is
-//! an [`Op`] identified by its `OVERLAPPED` pointer. Closing a handle retires its key,
-//! but the operation remains allocated until its packet arrives.
-//! Other threads hand events to the reactor through a [`Poster`], which queues a packet with
-//! [`KEY_POSTED`] whose `OVERLAPPED` slot carries a leaked `Box<OsEvent>`; the reactor takes
-//! the box back when it dequeues the packet, or when it drains the port on drop.
-
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::ffi::c_void;
@@ -28,67 +19,75 @@ use windows::core::HRESULT;
 use crate::hid_enum::{ContainerId, HidInterface, OwnedHandle};
 use crate::hid_io::{self, Kind, Op};
 
-/// Completion keys at or above this value identify unique handle generations.
 const FIRST_IO_KEY: usize = 3;
-/// Completion key of posted packets; the `OVERLAPPED` slot is a leaked `Box<OsEvent>`.
+
 const KEY_POSTED: usize = 2;
-/// Packets taken from the port per `GetQueuedCompletionStatusEx` call.
+
 const BATCH: usize = 64;
-/// `INFINITE` from `WinBase.h`: wait without a timeout.
+
 const INFINITE: u32 = u32::MAX;
 
-/// Something that happened on the system, delivered by [`Reactor::wait`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OsEvent {
-    /// An input report, exactly as read: the report id is byte 0.
     Report {
         collection: CollectionId,
         bytes: Vec<u8>,
     },
-    /// A read failed (for example, the device was unplugged, or something other than
-    /// `close_group` aborted it); no further reads are issued.
-    ReadFailed { collection: CollectionId },
-    /// A write could not be started or failed, or the collection is not open for writing.
-    WriteFailed { collection: CollectionId },
-    /// A successful feature GET, including the requested report ID at byte zero.
+
+    ReadFailed {
+        collection: CollectionId,
+    },
+
+    WriteFailed {
+        collection: CollectionId,
+    },
+
     FeatureReply {
         collection: CollectionId,
         bytes: Vec<u8>,
         deadline: Ms,
     },
-    /// A successful correlated feature SET, with no report payload.
+
     FeatureSetComplete {
         collection: CollectionId,
         id: FeatureSetId,
         deadline: Ms,
     },
-    /// A feature request was refused, failed or ran past its deadline.
+
     FeatureFailed {
         collection: CollectionId,
         kind: ReportKind,
         reason: FeatureFailure,
     },
-    /// A HID interface appeared; re-enumerate to find it.
+
     InterfaceArrived,
-    /// The HID interface at `path` (NUL-terminated, as in `HidInterface::path`) went away.
-    InterfaceRemoved { path: Vec<u16> },
-    /// Local Bluetooth interface changed; radio interfaces also need new handle watches.
-    BluetoothInterface { radio: bool, arrived: bool },
-    /// Local radio's data-link notification, with no peer identifier.
-    BluetoothLink { connected: bool },
-    /// The system resumed from sleep.
+
+    InterfaceRemoved {
+        path: Vec<u16>,
+    },
+
+    BluetoothInterface {
+        radio: bool,
+        arrived: bool,
+    },
+
+    BluetoothLink {
+        connected: bool,
+    },
+
     Resume,
-    /// The render endpoints of `container` got their first active audio session (`active`)
-    /// or lost their last one.
+
     AudioActive {
         container: ContainerId,
         active: bool,
     },
-    /// Audio activity is not (fully) watched: `stage` failed on the audio thread.
-    AudioUnavailable { stage: &'static str },
-    /// Windows.Gaming.Input added or removed a controller; carries no identifier.
+
+    AudioUnavailable {
+        stage: &'static str,
+    },
+
     GameControllers,
-    /// Posted by another thread to make [`Reactor::wait`] return.
+
     Wake,
 }
 
@@ -101,16 +100,15 @@ pub enum FeatureFailure {
     TimedOut,
 }
 
-/// One opened collection.
 struct Open {
     group: GroupId,
     handle: OwnedHandle,
     key: usize,
-    /// Descriptor widths; even GET is restricted to the admitted command handle.
+
     output_len: usize,
     feature_len: usize,
     writable: bool,
-    /// Operations started and not yet dequeued.
+
     pending: usize,
 }
 
@@ -118,7 +116,7 @@ struct PendingFeature {
     overlapped: NonNull<OVERLAPPED>,
     kind: ReportKind,
     set_id: Option<FeatureSetId>,
-    /// Cleared when cancellation is requested; the slot stays busy until dequeue.
+
     deadline: Option<Ms>,
 }
 
@@ -132,20 +130,17 @@ struct FeatureHooks {
     clock: fn() -> Ms,
 }
 
-/// The completion port as shared with posters: the raw handle, or 0 once it is closed.
 struct Port(RwLock<usize>);
 
-/// Overlapped HID I/O and posted events, all completed through one completion port and
-/// consumed on one thread.
 pub struct Reactor {
     port: HANDLE,
     shared: Arc<Port>,
     opens: HashMap<CollectionId, Open>,
     features: HashMap<CollectionId, PendingFeature>,
     next_key: usize,
-    /// All queued operations, including operations on already closed handles.
+
     pending: usize,
-    /// Failed starts are returned first by the next `wait`.
+
     backlog: Vec<OsEvent>,
     #[cfg(test)]
     feature_hooks: FeatureHooks,
@@ -153,7 +148,6 @@ pub struct Reactor {
 
 impl Reactor {
     pub fn new() -> windows::core::Result<Self> {
-        // SAFETY: creates a new port; no file handle is involved.
         let port = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, None, 0, 1) }?;
         Ok(Reactor {
             port,
@@ -172,10 +166,6 @@ impl Reactor {
         })
     }
 
-    /// Opens `iface` with the selected access, arming input only for a receive collection.
-    ///
-    /// Returns `false` for an exclusive mouse/keyboard or an already opened ID; neither is
-    /// a new handle. A read that cannot be started is reported by the next `wait`.
     pub fn open(
         &mut self,
         group: GroupId,
@@ -192,7 +182,7 @@ impl Reactor {
         let handle = hid_io::open(&iface.path, read, write)?;
         let key = self.next_key;
         self.next_key = key.checked_add(1).expect("IOCP handle keys exhausted");
-        // SAFETY: both handles are open; the port outlives the file handle.
+
         unsafe { CreateIoCompletionPort(handle.0, Some(self.port), key, 0) }?;
         let mut open = Open {
             group,
@@ -218,16 +208,10 @@ impl Reactor {
         Ok(true)
     }
 
-    /// Cancels and closes the group's handles. Operations stay allocated until their
-    /// completion packets arrive; packets from these handles cannot produce events.
     pub fn close_group(&mut self, group: GroupId) {
         self.close_where(|open| open.group == group);
     }
 
-    /// Sends `bytes` (report id first) to `collection`, zero-padded to its output report
-    /// length, and returns whether the write was started. Failures arrive as `WriteFailed`,
-    /// including writes to a collection that is not open, is read-only, or whose output
-    /// report is shorter than `bytes` (those are not started).
     pub fn write(&mut self, collection: CollectionId, bytes: &[u8]) -> bool {
         let started = self.opens.get_mut(&collection).is_some_and(|open| {
             let started = open.writable
@@ -244,10 +228,6 @@ impl Reactor {
         started
     }
 
-    /// Starts one feature GET or SET on an admitted command handle. The first byte is
-    /// the HID report ID (zero for an unnumbered report). The absolute deadline is in
-    /// monotonic milliseconds since boot; a cancelled operation keeps its slot until
-    /// its completion is dequeued.
     pub fn feature(
         &mut self,
         collection: CollectionId,
@@ -258,7 +238,6 @@ impl Reactor {
         self.submit_feature(collection, kind, bytes, deadline, None)
     }
 
-    /// Submits a SET whose successful completion must carry the issuing engine's ID.
     pub(crate) fn feature_set(
         &mut self,
         collection: CollectionId,
@@ -345,11 +324,6 @@ impl Reactor {
         Poster(Arc::clone(&self.shared))
     }
 
-    /// Waits for an event or the first caller or feature deadline and returns the events
-    /// gathered, oldest first. With no deadlines it waits indefinitely.
-    ///
-    /// Returns at once when earlier events are pending. May return an empty list before the
-    /// deadline when only internal completions (finished writes) arrived; callers loop.
     pub fn wait(&mut self, deadline: Option<Ms>, now: Ms) -> Vec<OsEvent> {
         let mut events = mem::take(&mut self.backlog);
         let feature_timeout = self.expire_features(&mut events);
@@ -371,8 +345,6 @@ impl Reactor {
         clock()
     }
 
-    /// Cancels overdue operations without making their slots reusable, and returns
-    /// the wait budget for the earliest remaining deadline.
     fn expire_features(&mut self, out: &mut Vec<OsEvent>) -> u32 {
         if self.features.is_empty() {
             return INFINITE;
@@ -392,9 +364,7 @@ impl Reactor {
                 continue;
             }
             feature.deadline = None;
-            // SAFETY: the handle is open and this allocation stays alive until dequeue.
-            // ERROR_NOT_FOUND is a normal race with completion; even a successful packet
-            // for this operation is no longer a reply.
+
             let _ = unsafe {
                 cancel(
                     self.opens[&collection].handle.0,
@@ -424,19 +394,17 @@ impl Reactor {
                 } else {
                     cancel
                 };
-                // SAFETY: the file handle is open and all operations outlive their packets.
+
                 let _ = unsafe { cancel(open.handle.0, None) };
             }
             false
         });
     }
 
-    /// Takes up to [`BATCH`] packets from the port, waiting up to `timeout` ms for the first,
-    /// and appends their events to `out`. Returns the number of packets taken.
     fn dequeue(&mut self, timeout: u32, out: &mut Vec<OsEvent>) -> usize {
         let mut entries = [OVERLAPPED_ENTRY::default(); BATCH];
         let mut count = 0;
-        // SAFETY: the port is open and `entries` is writable for its length.
+
         let dequeued = unsafe {
             GetQueuedCompletionStatusEx(self.port, &mut entries, &mut count, timeout, false)
         };
@@ -447,12 +415,10 @@ impl Reactor {
         for entry in &entries[..count] {
             match entry.lpCompletionKey {
                 KEY_POSTED => {
-                    // SAFETY: posted packets carry a leaked `Box<OsEvent>`; see `Poster::post`.
                     let event = unsafe { Box::from_raw(entry.lpOverlapped.cast::<OsEvent>()) };
                     out.push(*event);
                 }
                 key @ FIRST_IO_KEY.. => {
-                    // SAFETY: file completion packets come from submitted Ops, each dequeued once.
                     let op = unsafe { Op::from_completion(entry.lpOverlapped) };
                     self.complete(key, entry.lpOverlapped, op, out);
                 }
@@ -462,7 +428,6 @@ impl Reactor {
         count
     }
 
-    /// Handles one finished operation. A retired handle's packet only releases its buffer.
     fn complete(
         &mut self,
         key: usize,
@@ -498,7 +463,7 @@ impl Reactor {
                         out.push(OsEvent::ReadFailed { collection });
                     }
                 }
-                // Nothing would read again; the runtime must reopen the collection.
+
                 Err(_) => out.push(OsEvent::ReadFailed { collection }),
             },
             Kind::Write => {
@@ -543,7 +508,6 @@ impl Reactor {
                     Ok(())
                 }
                 (Kind::GetFeature { report_id }, Ok(read)) => {
-                    // For unnumbered reports the transfer count excludes Windows' ID byte.
                     let prefix = usize::from(report_id == 0);
                     if read == 0
                         || read > op.buffer.len().saturating_sub(prefix)
@@ -574,8 +538,6 @@ impl Reactor {
 }
 
 impl Drop for Reactor {
-    /// Cancels and drains all I/O, frees events still queued, then closes the port. Posters
-    /// that outlive the reactor drop their events from then on.
     fn drop(&mut self) {
         self.close_where(|_| true);
         let mut discarded = Vec::new();
@@ -587,27 +549,23 @@ impl Drop for Reactor {
         while self.dequeue(0, &mut discarded) > 0 {
             discarded.clear();
         }
-        // SAFETY: the port came from `CreateIoCompletionPort` and is closed only here; posters
-        // see 0 under the lock and no longer use it.
+
         let _ = unsafe { CloseHandle(self.port) };
         *port = 0;
     }
 }
 
-/// Queues events for a [`Reactor`] from any thread.
 #[derive(Clone)]
 pub struct Poster(Arc<Port>);
 
 impl Poster {
-    /// Queues `ev` for the reactor's next `wait`. Dropped if the reactor is gone.
     pub fn post(&self, ev: OsEvent) {
         let port = self.0.0.read().unwrap_or_else(PoisonError::into_inner);
         if *port == 0 {
             return;
         }
         let event = Box::into_raw(Box::new(ev));
-        // SAFETY: the port stays open while the read lock is held. The packet's OVERLAPPED
-        // slot only carries the pointer; the reactor turns it back into the box.
+
         let posted = unsafe {
             PostQueuedCompletionStatus(
                 HANDLE(*port as *mut c_void),
@@ -617,14 +575,11 @@ impl Poster {
             )
         };
         if posted.is_err() {
-            // SAFETY: the packet was not queued, so the box is still ours.
             drop(unsafe { Box::from_raw(event) });
         }
     }
 }
 
-/// Milliseconds from `now` until `deadline`: 0 once it has passed, [`INFINITE`] without one,
-/// otherwise capped just below `INFINITE`.
 fn timeout_ms(deadline: Option<Ms>, now: Ms) -> u32 {
     match deadline {
         None => INFINITE,
@@ -634,9 +589,7 @@ fn timeout_ms(deadline: Option<Ms>, now: Ms) -> u32 {
     }
 }
 
-/// Monotonic milliseconds since boot, shared with the device thread's scheduler.
 pub(crate) fn clock_ms() -> Ms {
-    // SAFETY: no arguments, no preconditions.
     unsafe { GetTickCount64() }
 }
 
@@ -698,8 +651,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// The server end of a message-mode named pipe; the reactor opens the client end as if it
-    /// were a HID collection with 7-byte input and output reports.
     pub(crate) struct Server(HANDLE);
 
     impl Server {
@@ -709,7 +660,7 @@ pub(crate) mod tests {
                 std::process::id(),
                 fresh_id()
             ));
-            // SAFETY: `name` is NUL-terminated and outlives the call.
+
             let handle = unsafe {
                 CreateNamedPipeW(
                     PCWSTR(name.as_ptr()),
@@ -729,12 +680,12 @@ pub(crate) mod tests {
         pub(crate) fn listen_again(&self) {
             let nonblocking = PIPE_READMODE_MESSAGE | PIPE_NOWAIT;
             let blocking = PIPE_READMODE_MESSAGE | PIPE_WAIT;
-            // SAFETY: the server handle is open, with no operation using a stack pointer.
+
             unsafe {
                 DisconnectNamedPipe(self.0).unwrap();
                 SetNamedPipeHandleState(self.0, Some(&nonblocking), None, None).unwrap();
                 let listening = ConnectNamedPipe(self.0, None);
-                // The first nonblocking connect may return success while becoming listenable.
+
                 if let Err(error) = listening {
                     assert_eq!(error.code(), ERROR_PIPE_LISTENING.to_hresult());
                 }
@@ -744,7 +695,7 @@ pub(crate) mod tests {
 
         pub(crate) fn send(&self, bytes: &[u8]) {
             let mut written = 0;
-            // SAFETY: synchronous write from a live buffer on an open handle.
+
             unsafe { WriteFile(self.0, Some(bytes), Some(&mut written), None) }.unwrap();
             assert_eq!(written as usize, bytes.len());
         }
@@ -752,15 +703,14 @@ pub(crate) mod tests {
         pub(crate) fn receive(&self) -> Vec<u8> {
             let mut buffer = [0u8; 64];
             let mut read = 0;
-            // SAFETY: synchronous read into a live buffer on an open handle.
+
             unsafe { ReadFile(self.0, Some(&mut buffer), Some(&mut read), None) }.unwrap();
             buffer[..read as usize].to_vec()
         }
 
-        /// Whether a client has the pipe open: a write fails while the server only listens.
         pub(crate) fn has_client(&self) -> bool {
             let mut written = 0;
-            // SAFETY: synchronous write from a live buffer on an open handle.
+
             match unsafe { WriteFile(self.0, Some(&[0]), Some(&mut written), None) } {
                 Ok(()) => true,
                 Err(error) => {
@@ -773,7 +723,6 @@ pub(crate) mod tests {
 
     impl Drop for Server {
         fn drop(&mut self) {
-            // SAFETY: the handle came from `CreateNamedPipeW` and is closed only here.
             let _ = unsafe { CloseHandle(self.0) };
         }
     }
@@ -803,9 +752,7 @@ pub(crate) mod tests {
         static FEATURE_STATUS: Cell<NTSTATUS> = const { Cell::new(STATUS_PENDING) };
     }
 
-    // Substitute only the Windows calls that would need a HID driver. The operation,
-    // buffer, packet dequeue and GetOverlappedResult are the production path.
-    #[allow(clippy::too_many_arguments)] // Mirrors NtDeviceIoControlFile.
+    #[allow(clippy::too_many_arguments)]
     unsafe fn feature_control(
         _: HANDLE,
         event: Option<HANDLE>,
@@ -821,7 +768,7 @@ pub(crate) mod tests {
         assert!(event.is_none() && apc.is_none());
         assert_eq!(context, Some(iosb.cast_const().cast()));
         let overlapped = iosb.cast::<OVERLAPPED>();
-        // SAFETY: submission still owns this initialized OVERLAPPED.
+
         assert_eq!(unsafe { (*overlapped).Internal }, STATUS_PENDING.0 as usize);
         let status = FEATURE_STATUS.get();
         if status == STATUS_ACCESS_DENIED {
@@ -847,7 +794,7 @@ pub(crate) mod tests {
         overlapped: Option<*const OVERLAPPED>,
     ) -> windows::core::Result<()> {
         FEATURE_CANCELS.with_borrow_mut(|calls| calls.push((handle, overlapped)));
-        // Deliberately do not complete here: cancellation can race a successful completion.
+
         Err(ERROR_NOT_FOUND.into())
     }
 
@@ -884,14 +831,14 @@ pub(crate) mod tests {
                 || (call.input.unwrap(), call.input_len),
                 |out| (out.cast_const(), call.output_len),
             );
-            // SAFETY: the fake kernel still owns this pending operation and its buffer.
+
             unsafe { std::slice::from_raw_parts(ptr.cast(), len as usize) }
         }
 
         fn reply(mut self, bytes: &[u8], transferred: u32) {
             let call = self.call();
             assert!(bytes.len() <= call.output_len as usize);
-            // SAFETY: emulate a driver writing its output before queueing the completion.
+
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     bytes.as_ptr(),
@@ -906,7 +853,7 @@ pub(crate) mod tests {
             let Some(call) = self.call.take() else {
                 return;
             };
-            // SAFETY: the fake kernel writes the status before releasing ownership to IOCP.
+
             unsafe {
                 (*call.overlapped).Internal = status;
                 (*call.overlapped).InternalHigh = transferred as usize;
@@ -924,7 +871,7 @@ pub(crate) mod tests {
 
     fn feature_pipe() -> (Server, HidInterface) {
         let (server, mut pipe) = Server::new(PIPE_ACCESS_DUPLEX);
-        pipe.collection.feature_len = 4; // Distinct from the seven-byte output width.
+        pipe.collection.feature_len = 4;
         (server, pipe)
     }
 
@@ -982,7 +929,7 @@ pub(crate) mod tests {
             );
             assert!(call.input.is_some() && call.output.is_none());
             assert_eq!(pending.buffer(), expected);
-            pending.complete(0, 0); // A successful SET transfers no output.
+            pending.complete(0, 0);
             assert!(reactor.wait(Some(0), 0).is_empty());
         }
 
@@ -1140,8 +1087,6 @@ pub(crate) mod tests {
         reactor.open(GroupId(1), &pipe, false, true).unwrap();
         FEATURE_STATUS.set(STATUS_DEVICE_BUSY);
 
-        // Do not post or touch the captured pointer until the reactor confirms it
-        // retained the operation. The pre-fix false result means the allocation is gone.
         assert!(reactor.feature(id, ReportKind::GetFeature, &[3], 50));
         let mut pending = PendingCall::take(&reactor, id);
         pending.complete(STATUS_DEVICE_BUSY.0 as usize, 0);
@@ -1209,7 +1154,7 @@ pub(crate) mod tests {
         server.send(&[0x11, 7]);
         assert_eq!(reactor.wait(Some(1000), 0), [report(id, &[0x11, 7])]);
         unrelated.reply(&[5, 9], 2);
-        old.reply(&[3, 8], 2); // It raced with CancelIoEx and succeeded, but is too late.
+        old.reply(&[3, 8], 2);
         assert_eq!(
             reactor.wait(Some(0), 0),
             [feature_reply(other_id, &[5, 9], 100)]
@@ -1229,7 +1174,7 @@ pub(crate) mod tests {
         let at = clock_ms() + 80;
         assert!(reactor.feature(id, ReportKind::GetFeature, &[3], at));
         let _pending = PendingCall::take(&reactor, id);
-        // Keep a distant caller deadline as a backstop; it must not be the one that wakes us.
+
         let events = loop {
             let left = 1500u64.saturating_sub(start.elapsed().as_millis() as u64);
             let events = reactor.wait(Some(left), 0);
@@ -1458,8 +1403,7 @@ pub(crate) mod tests {
         let id = pipe.collection.id;
         let mut reactor = Reactor::new().unwrap();
         reactor.open(GroupId(1), &pipe, true, false).unwrap();
-        // Something other than `close_group` aborts the pending read.
-        // SAFETY: the reactor's handle is open.
+
         unsafe { CancelIoEx(reactor.opens[&id].handle.0, None) }.unwrap();
         assert_eq!(
             reactor.wait(Some(1000), 0),
@@ -1474,15 +1418,12 @@ pub(crate) mod tests {
         let id = pipe.collection.id;
         let mut reactor = Reactor::new().unwrap();
         reactor.open(GroupId(1), &pipe, true, true).unwrap();
-        // Message read mode makes a short read fail with ERROR_MORE_DATA, as a HID read into
-        // a too-small buffer does (the client end of a pipe starts in byte mode).
+
         let mode = PIPE_READMODE_MESSAGE;
-        // SAFETY: the reactor's client handle is open; `mode` outlives the call.
+
         unsafe { SetNamedPipeHandleState(reactor.opens[&id].handle.0, Some(&mode), None, None) }
             .unwrap();
-        // The first message completes the pending read; the second is already queued in the
-        // pipe when the read is re-issued, so that 7-byte read fails synchronously with
-        // ERROR_MORE_DATA and still queues a completion packet.
+
         server.send(&[0x10, 1, 2, 3, 4, 5, 6]);
         server.send(&[0x11, 1, 2, 3, 4, 5, 6, 7]);
         assert_eq!(
@@ -1509,7 +1450,6 @@ pub(crate) mod tests {
 
     #[test]
     fn read_only_collection_still_reads() {
-        // The client end of an outbound pipe refuses write access, as a HID collection may.
         let (server, pipe) = Server::new(PIPE_ACCESS_OUTBOUND);
         let id = pipe.collection.id;
         let mut reactor = Reactor::new().unwrap();
@@ -1524,11 +1464,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// Manual hardware check, run with
-    /// `cargo test -p batterysight-win reads_logitech_receiver -- --ignored --nocapture`.
-    ///
-    /// Pings receiver slot 1 through the C547's `FF00:0001` collection and prints every
-    /// report of the receiver's groups for about 2 s.
     #[test]
     #[ignore = "talks to the Logitech receiver on this machine"]
     fn reads_logitech_receiver() {

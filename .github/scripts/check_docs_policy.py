@@ -1,0 +1,378 @@
+from __future__ import annotations
+
+import ast
+import io
+import re
+import sys
+import tokenize
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def find_rust_comments(text: str) -> list[tuple[int, str]]:
+    i = 0
+    n = len(text)
+    line = 1
+    hits: list[tuple[int, str]] = []
+    while i < n:
+        ch = text[i]
+        if ch == "\n":
+            line += 1
+            i += 1
+            continue
+        if ch in ("r", "b", "c"):
+            prev_ident = i > 0 and (text[i - 1].isalnum() or text[i - 1] == "_")
+            if not prev_ident:
+                m = None
+                if ch == "r":
+                    m = re.match(r'r(#*)"', text[i:])
+                elif i + 1 < n and text[i + 1] == "r":
+                    m = re.match(r'[bc]r(#*)"', text[i:])
+                elif i + 1 < n and text[i + 1] == '"':
+                    m = re.match(r'[bc]"', text[i:])
+                if m:
+                    if "r" in m.group(0):
+                        end_delim = '"' + m.group(1)
+                        start_i = i + len(m.group(0))
+                        end_idx = text.find(end_delim, start_i)
+                        if end_idx == -1:
+                            break
+                        line += text[i : end_idx + len(end_delim)].count("\n")
+                        i = end_idx + len(end_delim)
+                        continue
+                    i += len(m.group(0))
+                    while i < n:
+                        if text[i] == "\\":
+                            if i + 1 < n and text[i + 1] == "\n":
+                                line += 1
+                            i += 2
+                            continue
+                        if text[i] == "\n":
+                            line += 1
+                        if text[i] == '"':
+                            i += 1
+                            break
+                        i += 1
+                    continue
+        if ch == '"':
+            i += 1
+            while i < n:
+                if text[i] == "\\":
+                    if i + 1 < n and text[i + 1] == "\n":
+                        line += 1
+                    i += 2
+                    continue
+                if text[i] == "\n":
+                    line += 1
+                if text[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "'":
+            if i + 1 < n and text[i + 1] == "\\":
+                j = i + 2
+                while j < n and text[j] != "'" and text[j] != "\n":
+                    j += 1
+                if j < n and text[j] == "'":
+                    i = j + 1
+                    continue
+            elif i + 2 < n and text[i + 2] == "'" and text[i + 1] != "\n":
+                i += 3
+                continue
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            hits.append((line, "Rust line/doc comment"))
+            end = text.find("\n", i)
+            if end == -1:
+                break
+            i = end
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            hits.append((line, "Rust block comment"))
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if text[i] == "\n":
+                    line += 1
+                    i += 1
+                elif text[i] == "/" and i + 1 < n and text[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    i += 1
+            continue
+        if ch == "#":
+            m_doc = re.match(r"#!?\s*\[\s*doc\s*=", text[i:])
+            if m_doc:
+                hits.append((line, "Rust #[doc = ...] attribute"))
+                i += len(m_doc.group(0))
+                continue
+        i += 1
+    return hits
+
+
+def find_toml_comments(text: str) -> list[tuple[int, str]]:
+    i = 0
+    n = len(text)
+    line = 1
+    hits: list[tuple[int, str]] = []
+    while i < n:
+        ch = text[i]
+        if ch == "\n":
+            line += 1
+            i += 1
+            continue
+        if text.startswith('"""', i):
+            i += 3
+            while i < n:
+                if text[i] == "\\":
+                    if i + 1 < n and text[i + 1] == "\n":
+                        line += 1
+                    i += 2
+                    continue
+                if text.startswith('"""', i):
+                    i += 3
+                    break
+                if text[i] == "\n":
+                    line += 1
+                i += 1
+            continue
+        if text.startswith("'''", i):
+            end = text.find("'''", i + 3)
+            if end == -1:
+                break
+            line += text[i : end + 3].count("\n")
+            i = end + 3
+            continue
+        if ch == '"':
+            i += 1
+            while i < n:
+                if text[i] == "\\":
+                    i += 2
+                    continue
+                if text[i] == '"':
+                    i += 1
+                    break
+                if text[i] == "\n":
+                    line += 1
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "'":
+            i += 1
+            while i < n:
+                if text[i] == "'":
+                    i += 1
+                    break
+                if text[i] == "\n":
+                    line += 1
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "#":
+            hits.append((line, "TOML comment"))
+            end = text.find("\n", i)
+            if end == -1:
+                break
+            i = end
+            continue
+        i += 1
+    return hits
+
+
+def find_python_comments(text: str) -> list[tuple[int, str]]:
+    hits: list[tuple[int, str]] = []
+    for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+        if tok.type == tokenize.COMMENT:
+            hits.append((tok.start[0], "Python comment"))
+    tree = ast.parse(text)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            if (
+                node.body
+                and isinstance(node.body[0], ast.Expr)
+                and isinstance(node.body[0].value, ast.Constant)
+                and isinstance(node.body[0].value.value, str)
+            ):
+                hits.append((node.body[0].lineno, "Python docstring"))
+    return sorted(hits)
+
+
+def find_rc_comments(text: str) -> list[tuple[int, str]]:
+    return find_rust_comments(text)
+
+
+def heading_slug(title: str) -> str:
+    cleaned = re.sub(r"`([^`]*)`", r"\1", title)
+    cleaned = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", cleaned)
+    cleaned = cleaned.strip().lower()
+    cleaned = re.sub(r"[^\w\s-]", "", cleaned)
+    cleaned = re.sub(r"\s+", "-", cleaned)
+    return cleaned
+
+
+def markdown_anchors(text: str) -> set[str]:
+    anchors: set[str] = set()
+    counts: dict[str, int] = {}
+    in_fence = False
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        m = re.match(r"^#{1,6}\s+(.+?)\s*$", raw_line)
+        if m:
+            base = heading_slug(m.group(1))
+            count = counts.get(base, 0)
+            counts[base] = count + 1
+            anchors.add(base if count == 0 else f"{base}-{count}")
+    return anchors
+
+
+def strip_fenced_blocks(text: str) -> list[tuple[int, str]]:
+    out: list[tuple[int, str]] = []
+    in_fence = False
+    for idx, line in enumerate(text.splitlines(), 1):
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if not in_fence:
+            out.append((idx, line))
+    return out
+
+
+def main() -> int:
+    errors: list[str] = []
+
+    rs_files = sorted(
+        p for p in (ROOT / "crates").rglob("*.rs") if "target" not in p.parts
+    )
+    for path in rs_files:
+        rel = path.relative_to(ROOT).as_posix()
+        text = path.read_text(encoding="utf-8")
+        for line, kind in find_rust_comments(text):
+            errors.append(f"{rel}:{line}: {kind} not allowed; document in docs/ instead")
+
+    for path in sorted((ROOT / "crates/core/catalog").glob("*.toml")):
+        rel = path.relative_to(ROOT).as_posix()
+        text = path.read_text(encoding="utf-8")
+        for line, kind in find_toml_comments(text):
+            errors.append(f"{rel}:{line}: {kind} not allowed; document in docs/catalog.md instead")
+
+    rc_path = ROOT / "crates/app/batterysight.rc"
+    if rc_path.exists():
+        for line, kind in find_rc_comments(rc_path.read_text(encoding="utf-8")):
+            errors.append(f"crates/app/batterysight.rc:{line}: {kind} not allowed; document in docs/tools.md instead")
+
+    py_files = sorted(
+        list((ROOT / "assets").rglob("*.py"))
+        + list((ROOT / ".github/scripts").glob("*.py"))
+    )
+    for path in py_files:
+        rel = path.relative_to(ROOT).as_posix()
+        text = path.read_text(encoding="utf-8")
+        for line, kind in find_python_comments(text):
+            errors.append(f"{rel}:{line}: {kind} not allowed; document in docs/tools.md instead")
+
+    docs_dir = ROOT / "docs"
+    doc_files = sorted(docs_dir.rglob("*.md"))
+    if not doc_files:
+        errors.append("docs/: missing centralized documentation")
+        for err in errors:
+            print(err, file=sys.stderr)
+        return 1
+
+    root_md = [
+        ROOT / name
+        for name in ("README.md", "AGENTS.md", "CONTRIBUTING.md", "SECURITY.md")
+        if (ROOT / name).exists()
+    ]
+    all_md = root_md + doc_files
+    anchor_cache = {
+        p.resolve(): markdown_anchors(p.read_text(encoding="utf-8"))
+        for p in all_md
+    }
+
+    link_re = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
+    for md_path in all_md:
+        rel = md_path.relative_to(ROOT).as_posix()
+        text = md_path.read_text(encoding="utf-8")
+        for lineno, line in strip_fenced_blocks(text):
+            for match in link_re.finditer(line):
+                target = match.group(1).strip().strip("<>")
+                if not target or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target):
+                    continue
+                if target.startswith("#"):
+                    anchor = target[1:]
+                    if anchor not in anchor_cache[md_path.resolve()]:
+                        errors.append(f"{rel}:{lineno}: broken anchor #{anchor}")
+                    continue
+                if "#" in target:
+                    file_part, anchor = target.split("#", 1)
+                else:
+                    file_part, anchor = target, None
+                resolved = (md_path.parent / file_part).resolve()
+                if not resolved.exists():
+                    errors.append(f"{rel}:{lineno}: broken link {target}")
+                    continue
+                if anchor is not None and resolved.suffix.lower() == ".md":
+                    anchors = anchor_cache.setdefault(
+                        resolved, markdown_anchors(resolved.read_text(encoding="utf-8"))
+                    )
+                    if anchor not in anchors:
+                        errors.append(f"{rel}:{lineno}: broken anchor {target}")
+
+    docs_index = docs_dir / "README.md"
+    if not docs_index.exists():
+        errors.append("docs/README.md: missing documentation index")
+    else:
+        index_text = docs_index.read_text(encoding="utf-8")
+        for doc_file in doc_files:
+            if doc_file == docs_index:
+                continue
+            rel_from_docs = doc_file.relative_to(docs_dir).as_posix()
+            if f"({rel_from_docs})" not in index_text and f"({rel_from_docs}#" not in index_text:
+                errors.append(f"docs/README.md: missing link to {rel_from_docs}")
+
+    combined_docs = "\n".join(p.read_text(encoding="utf-8") for p in doc_files)
+    for path in rs_files:
+        rel = path.relative_to(ROOT).as_posix()
+        if rel not in combined_docs:
+            errors.append(f"docs/: unindexed Rust file {rel}")
+
+    safety_doc = docs_dir / "safety.md"
+    if not safety_doc.exists():
+        errors.append("docs/safety.md: missing unsafe safety invariants document")
+    else:
+        safety_text = safety_doc.read_text(encoding="utf-8")
+        unsafe_re = re.compile(r"\bunsafe\b")
+        for path in rs_files:
+            rel = path.relative_to(ROOT).as_posix()
+            text = path.read_text(encoding="utf-8")
+            if unsafe_re.search(text) and rel not in safety_text:
+                errors.append(f"docs/safety.md: missing safety entry for {rel}")
+
+    if errors:
+        for err in errors:
+            print(err, file=sys.stderr)
+        return 1
+    print(
+        f"Docs policy OK: {len(rs_files)} Rust files, "
+        f"{len(list((ROOT / 'crates/core/catalog').glob('*.toml')))} catalog files, "
+        f"{len(doc_files)} docs checked."
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

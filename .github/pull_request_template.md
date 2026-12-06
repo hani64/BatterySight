@@ -13,6 +13,7 @@
 - [ ] One change; unrelated fixes go in their own PR.
 - [ ] The checks in CONTRIBUTING.md pass locally.
 - [ ] Tests cover what could regress; an engine change comes with a replay test.
+- [ ] Zero comments in code/catalog/script files; centralized docs (`docs/`, including `docs/safety.md` for `unsafe` changes) updated.
 - [ ] README updated for anything a user sees.
 - [ ] No personal data: no user names or local paths.
 - [ ] Catalog entries carry a `status` and a `source` with the evidence that status needs.

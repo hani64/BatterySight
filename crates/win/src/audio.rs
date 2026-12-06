@@ -1,12 +1,3 @@
-//! Audio activity of the render endpoints, by container id.
-//!
-//! [`start`] runs a thread in the multithreaded apartment that watches the audio sessions of
-//! every active render endpoint and posts [`OsEvent::AudioActive`] when the endpoints of a
-//! container (one physical device, whose HID interfaces share the container id) get their
-//! first active session or lose their last one. [`peak`] reads the current peak level of a
-//! container's endpoints, for the one check made when a read is due. Nothing here talks to
-//! a HID device or plays audio.
-
 use std::collections::BTreeSet;
 use std::marker::PhantomData;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -33,13 +24,10 @@ use windows::core::{BOOL, GUID, PCWSTR, Ref, Result, implement};
 use crate::hid_enum::{ContainerId, container_id};
 use crate::reactor::{OsEvent, Poster};
 
-/// The calling thread's membership in the multithreaded apartment, left on drop. Every COM
-/// object the thread holds must be released first.
 pub(crate) struct Mta(PhantomData<*const ()>);
 
 impl Mta {
     pub(crate) fn enter() -> Result<Mta> {
-        // SAFETY: no reserved argument; balanced by `CoUninitialize` on drop.
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok()?;
         Ok(Mta(PhantomData))
     }
@@ -47,12 +35,10 @@ impl Mta {
 
 impl Drop for Mta {
     fn drop(&mut self) {
-        // SAFETY: this thread entered the apartment in `enter`.
         unsafe { CoUninitialize() };
     }
 }
 
-/// Stops the audio thread when dropped, without waiting for it.
 pub struct AudioGuard(Sender<Message>);
 
 impl Drop for AudioGuard {
@@ -61,12 +47,6 @@ impl Drop for AudioGuard {
     }
 }
 
-/// Starts the audio thread, which posts [`OsEvent::AudioActive`] to `poster`.
-///
-/// Returns without waiting for the thread to set up: the audio service may be slow to answer
-/// (for example right after logon) and must not hold up the caller. A thread that cannot set
-/// up posts [`OsEvent::AudioUnavailable`] and ends; the devices are then read as without
-/// audio.
 pub fn start(poster: Poster) -> Result<AudioGuard> {
     let (sender, messages) = mpsc::channel();
     let own = sender.clone();
@@ -77,8 +57,7 @@ pub fn start(poster: Poster) -> Result<AudioGuard> {
                 Ok(mta) => mta,
                 Err(_) => return unavailable(&poster, "com"),
             };
-            // Declared after `_mta`, so a session still queued is released inside the
-            // apartment.
+
             let messages = messages;
             match Activity::new(own, poster.clone()) {
                 Ok(mut activity) => activity.run(&messages),
@@ -88,16 +67,11 @@ pub fn start(poster: Poster) -> Result<AudioGuard> {
     Ok(AudioGuard(sender))
 }
 
-/// Tells the device thread that audio activity is not (fully) watched, and why.
 fn unavailable(poster: &Poster, stage: &'static str) {
     poster.post(OsEvent::AudioUnavailable { stage });
 }
 
-/// The highest current peak level (0.0 to 1.0) of the active render endpoints of
-/// `container`, or `None` when it has none or none can be metered. Local calls into the
-/// audio service only; the calling thread must be in the multithreaded apartment ([`Mta`]).
 pub fn peak(container: &ContainerId) -> Option<f32> {
-    // SAFETY: creates an in-process object; no pointer arguments.
     let enumerator: IMMDeviceEnumerator =
         unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER) }.ok()?;
     render_endpoints(&enumerator)
@@ -105,39 +79,33 @@ pub fn peak(container: &ContainerId) -> Option<f32> {
         .into_iter()
         .filter(|device| endpoint_container(device).as_ref() == Some(container))
         .filter_map(|device| {
-            // SAFETY: `device` is a live endpoint; no activation parameters.
             let meter: IAudioMeterInformation =
                 unsafe { device.Activate(CLSCTX_ALL, None) }.ok()?;
-            // SAFETY: `meter` is live.
+
             unsafe { meter.GetPeakValue() }.ok()
         })
         .reduce(f32::max)
 }
 
-/// The active render endpoints; an endpoint that cannot be fetched is left out.
 fn render_endpoints(enumerator: &IMMDeviceEnumerator) -> Result<Vec<IMMDevice>> {
-    // SAFETY: `enumerator` is live.
     let devices = unsafe { enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) }?;
-    // SAFETY: `devices` is live; `Item` is called with indices below its count.
+
     let count = unsafe { devices.GetCount() }?;
     Ok((0..count)
         .filter_map(|index| unsafe { devices.Item(index) }.ok())
         .collect())
 }
 
-/// The container id of an audio endpoint's device, or `None` when it cannot be read.
 fn endpoint_container(device: &IMMDevice) -> Option<ContainerId> {
-    // The endpoint property store's PKEY_Device_ContainerId is DEVPKEY_Device_ContainerId.
     let key = PROPERTYKEY {
         fmtid: DEVPKEY_Device_ContainerId.fmtid,
         pid: DEVPKEY_Device_ContainerId.pid,
     };
-    // SAFETY: `device` is live.
+
     let store = unsafe { device.OpenPropertyStore(STGM_READ) }.ok()?;
-    // SAFETY: `key` outlives the call.
+
     let mut value = unsafe { store.GetValue(&key) }.ok()?;
-    // SAFETY: `vt` says which union member is set; a `VT_CLSID` value points at a GUID the
-    // variant owns until `PropVariantClear`.
+
     let container = unsafe {
         let inner = &value.Anonymous.Anonymous;
         let guid = inner.Anonymous.puuid;
@@ -145,42 +113,36 @@ fn endpoint_container(device: &IMMDevice) -> Option<ContainerId> {
             .then(|| container_id(&*guid))
             .flatten()
     };
-    // SAFETY: `value` came from `GetValue` and is cleared once.
+
     let _ = unsafe { PropVariantClear(&mut value) };
     container
 }
 
-/// What the callbacks and the [`AudioGuard`] tell the audio thread. Callbacks run on the
-/// audio service's threads and only send one of these: all work happens on the audio thread.
 enum Message {
-    /// A session was created on an endpoint of `container` watched since `generation`.
     Created {
         generation: u64,
         container: ContainerId,
         session: Session,
     },
-    /// Session `id` changed state.
+
     State {
         id: u64,
         state: SessionState,
     },
-    /// Render endpoints appeared, went away or changed state.
+
     Endpoints,
     Stop,
 }
 
-/// A session handed over from a callback thread.
 struct Session(IAudioSessionControl);
 
-// SAFETY: the callback threads and the audio thread are all in the multithreaded apartment,
-// where an interface pointer may be used from any thread.
 unsafe impl Send for Session {}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SessionState {
     Active,
     Inactive,
-    /// Expired or disconnected: it will never be active again.
+
     Gone,
 }
 
@@ -196,7 +158,6 @@ impl From<AudioSessionState> for SessionState {
     }
 }
 
-/// Asks for a rescan of the endpoints when one appears, goes away or changes state.
 #[implement(IMMNotificationClient)]
 struct EndpointWatch(Sender<Message>);
 
@@ -225,7 +186,6 @@ impl IMMNotificationClient_Impl for EndpointWatch_Impl {
     }
 }
 
-/// Hands each session created on one endpoint to the audio thread.
 #[implement(IAudioSessionNotification)]
 struct NewSessions {
     generation: u64,
@@ -246,7 +206,6 @@ impl IAudioSessionNotification_Impl for NewSessions_Impl {
     }
 }
 
-/// Reports one session's state changes to the audio thread.
 #[implement(IAudioSessionEvents)]
 struct SessionWatch {
     id: u64,
@@ -291,7 +250,6 @@ impl IAudioSessionEvents_Impl for SessionWatch_Impl {
     }
 }
 
-/// A session being watched.
 struct Tracked {
     id: u64,
     container: ContainerId,
@@ -300,20 +258,17 @@ struct Tracked {
     active: bool,
 }
 
-/// One endpoint's session manager and the notification registered with it.
 struct Endpoint {
     manager: IAudioSessionManager2,
     notification: IAudioSessionNotification,
 }
 
-/// The audio thread's state: every watched endpoint and session, and the containers last
-/// posted active. Its registrations are undone on drop.
 struct Activity {
     sender: Sender<Message>,
     poster: Poster,
     enumerator: IMMDeviceEnumerator,
     endpoint_watch: IMMNotificationClient,
-    /// Bumped on every rescan; sessions created on endpoints of an older one are ignored.
+
     generation: u64,
     endpoints: Vec<Endpoint>,
     sessions: Vec<Tracked>,
@@ -322,15 +277,12 @@ struct Activity {
 }
 
 impl Activity {
-    /// Sets up the endpoint notifications and watches the current endpoints; on failure,
-    /// names the stage that failed.
     fn new(sender: Sender<Message>, poster: Poster) -> std::result::Result<Activity, &'static str> {
-        // SAFETY: creates an in-process object; no pointer arguments.
         let enumerator: IMMDeviceEnumerator =
             unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER) }
                 .map_err(|_| "enumerator")?;
         let endpoint_watch: IMMNotificationClient = EndpointWatch(sender.clone()).into();
-        // SAFETY: both objects are live; the callback is unregistered on drop.
+
         unsafe { enumerator.RegisterEndpointNotificationCallback(&endpoint_watch) }
             .map_err(|_| "notifications")?;
         let mut activity = Activity {
@@ -368,7 +320,6 @@ impl Activity {
         }
     }
 
-    /// Watches the sessions of every active render endpoint afresh.
     fn rescan(&mut self) {
         self.release();
         self.generation += 1;
@@ -381,17 +332,13 @@ impl Activity {
             if let Some(container) = endpoint_container(&device)
                 && self.watch(&device, container).is_err()
             {
-                // Counts as silent until the next rescan.
                 unavailable(&self.poster, "sessions");
             }
         }
         self.publish();
     }
 
-    /// Registers for `device`'s new sessions and tracks its current ones. A session created
-    /// meanwhile may be tracked twice; both copies follow the same session.
     fn watch(&mut self, device: &IMMDevice, container: ContainerId) -> Result<()> {
-        // SAFETY: `device` is live; no activation parameters.
         let manager: IAudioSessionManager2 = unsafe { device.Activate(CLSCTX_ALL, None) }?;
         let notification: IAudioSessionNotification = NewSessions {
             generation: self.generation,
@@ -399,17 +346,16 @@ impl Activity {
             sender: self.sender.clone(),
         }
         .into();
-        // SAFETY: both objects are live; the notification is unregistered in `release`.
+
         unsafe { manager.RegisterSessionNotification(&notification) }?;
-        // Session notifications only start once the sessions have been enumerated.
-        // SAFETY: `manager` is live.
+
         let sessions = unsafe { manager.GetSessionEnumerator() };
         self.endpoints.push(Endpoint {
             manager,
             notification,
         });
         let sessions = sessions?;
-        // SAFETY: `sessions` is live; `GetSession` is called with indices below its count.
+
         for index in 0..unsafe { sessions.GetCount() }? {
             if let Ok(control) = unsafe { sessions.GetSession(index) } {
                 self.track(container, control);
@@ -426,12 +372,11 @@ impl Activity {
             sender: self.sender.clone(),
         }
         .into();
-        // SAFETY: both objects are live; the events are unregistered in `forget` or `release`.
+
         if unsafe { control.RegisterAudioSessionNotification(&events) }.is_err() {
             return;
         }
-        // Read after registering, so no change between the two is missed.
-        // SAFETY: `control` is live.
+
         let state = unsafe { control.GetState() }.map_or(SessionState::Inactive, Into::into);
         if state == SessionState::Gone {
             forget(&control, &events);
@@ -460,7 +405,6 @@ impl Activity {
         self.publish();
     }
 
-    /// Posts every container whose activity changed since the last post.
     fn publish(&mut self) {
         let active: BTreeSet<ContainerId> = self
             .sessions
@@ -483,13 +427,11 @@ impl Activity {
         self.posted = active;
     }
 
-    /// Undoes every session and endpoint registration.
     fn release(&mut self) {
         for session in self.sessions.drain(..) {
             forget(&session.control, &session.events);
         }
         for endpoint in self.endpoints.drain(..) {
-            // SAFETY: the notification was registered with this manager in `watch`.
             let _ = unsafe {
                 endpoint
                     .manager
@@ -502,7 +444,7 @@ impl Activity {
 impl Drop for Activity {
     fn drop(&mut self) {
         self.release();
-        // SAFETY: the callback was registered with this enumerator in `new`.
+
         let _ = unsafe {
             self.enumerator
                 .UnregisterEndpointNotificationCallback(&self.endpoint_watch)
@@ -510,9 +452,7 @@ impl Drop for Activity {
     }
 }
 
-/// Stops `events` from following `control`.
 fn forget(control: &IAudioSessionControl, events: &IAudioSessionEvents) {
-    // SAFETY: `events` was registered with `control` in `Activity::track`.
     let _ = unsafe { control.UnregisterAudioSessionNotification(events) };
 }
 
@@ -524,13 +464,12 @@ mod tests {
 
     use crate::hid_enum::container_hex;
 
-    /// The friendly name of an audio endpoint, or an empty string.
     fn endpoint_name(device: &IMMDevice) -> String {
         let key = PROPERTYKEY {
             fmtid: DEVPKEY_Device_FriendlyName.fmtid,
             pid: DEVPKEY_Device_FriendlyName.pid,
         };
-        // SAFETY: `device` is live; the variant is read per its `vt` and cleared once.
+
         unsafe {
             let Ok(store) = device.OpenPropertyStore(STGM_READ) else {
                 return String::new();
@@ -549,13 +488,11 @@ mod tests {
         }
     }
 
-    /// Manual check: `cargo test -p batterysight-win -- --ignored --nocapture print_render`.
-    /// Read-only: lists the render endpoints, their containers and peak levels; plays nothing.
     #[test]
     #[ignore = "reads the audio endpoints of this machine"]
     fn print_render_endpoints() {
         let _mta = Mta::enter().unwrap();
-        // SAFETY: creates an in-process object; no pointer arguments.
+
         let enumerator: IMMDeviceEnumerator =
             unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER) }.unwrap();
         for device in render_endpoints(&enumerator).unwrap() {
@@ -569,8 +506,6 @@ mod tests {
         }
     }
 
-    /// Manual check: `cargo test -p batterysight-win -- --ignored --nocapture print_audio`.
-    /// Read-only: prints the audio thread's events for 20 s; start or stop playback meanwhile.
     #[test]
     #[ignore = "watches the audio sessions of this machine"]
     fn print_audio_activity() {

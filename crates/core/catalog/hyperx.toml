@@ -1,8 +1,3 @@
-# One vendor collection carries both reads and output. Widths are Windows HID
-# widths including the numbered report ID. Do not try alternate widths or writes.
-
-# Windows 05B7 event capture: https://github.com/davidsantanaalves/HyperBatteryMonitor/issues/13
-# Windows 0FCC selector/exchange: https://github.com/HeyOkay/HaloBattery/issues/435
 [[device]]
 name = "HyperX Cloud III Wireless"
 vid = 0x03F0
@@ -14,7 +9,6 @@ source = "HyperBatteryMonitor #13 (05B7 Windows input and pushes); auto94 MainFo
 send = { usage_page = 0xFF13, usage = 1, interface = 3, input_len = 62, output_len = 62 }
 hyperx = "hx66"
 
-# NGENUITY capture (attachment) and analysis: https://github.com/HeyOkay/HaloBattery/issues/155
 [[device]]
 name = "HyperX Cloud II Core Wireless"
 vid = 0x03F0
@@ -26,7 +20,6 @@ source = "HaloBattery #155/#177 (62-byte NGENUITY output / 66 measurement); Hype
 send = { usage_page = 0xFF13, usage = 1, interface = 3, input_len = 62, output_len = 62 }
 hyperx = "hx66"
 
-# Interleaved 25 push and query replies: https://github.com/LennardKittner/HyperHeadset/issues/26
 [[device]]
 name = "HyperX Cloud Alpha Wireless"
 vid = 0x03F0
@@ -38,7 +31,6 @@ source = "HaloBattery #220/#318 (Windows HID caps/collection); HeadsetControl hy
 send = { usage_page = 0xFF43, usage = 0x0202, interface = 3, input_len = 31, output_len = 31 }
 hyperx = "alpha21bb"
 
-# Windows HID descriptor/captures: https://github.com/HeyOkay/HaloBattery/issues/26
 [[device]]
 name = "HyperX Cloud Alpha 2 Wireless"
 vid = 0x03F0
@@ -51,8 +43,6 @@ send = { usage_page = 0xFF13, usage = 0xFF00, interface = 2, input_len = 64, out
 hyperx = "universal"
 quirks = { query_wakes = true }
 
-# NGENUITY USB capture and HID descriptor: https://github.com/PMarinov1994/ngenuity-linux-cli
-# Native Windows collection: https://github.com/NahuelGenchi/lares/pull/85
 [[device]]
 name = "HyperX Pulsefire Haste 2 Wireless"
 vid = 0x03F0

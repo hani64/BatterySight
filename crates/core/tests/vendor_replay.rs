@@ -1,5 +1,3 @@
-//! Replays synthesized vendor frames through the real catalog, selection and hub.
-
 use batterysight_core::catalog::Catalog;
 use batterysight_core::engine::FeatureSetId;
 use batterysight_core::engines::rapoo::RapooEngine;
@@ -14,9 +12,6 @@ use batterysight_core::time::Ms;
 const RX: CollectionId = CollectionId(1);
 const OTHER: CollectionId = CollectionId(2);
 
-// Source layouts: pspfreak/rapoo-mouse-battery (FF00:0002, 19 bytes), Rapoo A HUB
-// VT_CH584 manifest and EB.handleReport (FF00:000F, offsets with report ID),
-// and OpenMouse's VT9 Pro receiver (FF00:0002, 7 bytes, beside a 10-byte sibling).
 const NORDIC: [u8; 19] = [
     0x07, 0x20, 3, 0x40, 6, 0x40, 6, 2, 65, 0, 1, 1, 0, 0x13, 0x46, 0, 0, 0, 0xCC,
 ];
@@ -110,7 +105,6 @@ fn rapoo_vt7_nordic_07_receiver_and_cable() {
 
 #[test]
 fn rapoo_vt2_pro_max_nordic_07_short_status() {
-    // renanleonel/windows-taskbar-battery src/rapoo.rs: VT2 Pro Max capture.
     replay(
         collection(0x1423, 2, 13),
         &NORDIC[..13],
@@ -122,7 +116,6 @@ fn rapoo_vt2_pro_max_nordic_07_short_status() {
 
 #[test]
 fn rapoo_vt9_pro_v2_nordic_07_receiver_and_cable() {
-    // k997/rapoo readme.md: 18 data bytes, plus the report ID on Windows.
     let mut status = NORDIC;
     status[13] = 0xA9;
     replay(
@@ -196,7 +189,6 @@ fn rapoo_vt9_pro_legacy_bb_b0() {
 
 #[test]
 fn rapoo_vt9_pro_185a_legacy_bb_b0() {
-    // wuxx7/rapoo-vt9pro-battery rapoo_proto.py: 0x42 mode, not 0x51.
     let mut status = LEGACY;
     status[2] = 0x42;
     replay(
@@ -210,7 +202,6 @@ fn rapoo_vt9_pro_185a_legacy_bb_b0() {
 
 #[test]
 fn rapoo_vt3_pro_legacy_unknown_level_does_not_replace_last_percent() {
-    // PyFlat RapooProtocol.cs documents 0x7F only with state 2.
     let mut hub = hub();
     feed(
         &mut hub,
@@ -271,7 +262,7 @@ fn rapoo_rearrival_heartbeat_keeps_the_cached_sample_age() {
     let mut returned = group(rx);
     returned.id = GroupId(2);
     feed(&mut hub, HubInput::GroupArrived(returned), 60);
-    // The receiver's first frame after re-enumeration is the 7F heartbeat.
+
     report(&mut hub, &[0xBB, 0xB0, 0x51, 0x20, 3, 2, 0x7F], 70);
     let state = hub.snapshot().remove(0);
     assert_eq!(state.level, Some(Level::Percent(98)));
@@ -281,7 +272,6 @@ fn rapoo_rearrival_heartbeat_keeps_the_cached_sample_age() {
 
 #[test]
 fn rapoo_vt3_pro_legacy_bb_b0_receiver_and_cable() {
-    // PyFlat RapooProtocol.cs: exact 7-byte collection and both USB IDs.
     let mut status = LEGACY;
     status[5] = 2;
     replay(
@@ -448,7 +438,7 @@ fn rapoo_rejects_cross_model_malformed_and_cybercafe_frames() {
                 "foreign embedded model PID"
             );
             foreign.copy_from_slice(frame);
-            foreign[1] = 0xB0; // Cybercafe status wrapper is not the cataloged retail body.
+            foreign[1] = 0xB0;
             assert!(report(&mut hub, &foreign, 5_099).is_empty());
         }
         assert_eq!(hub.snapshot(), before);
@@ -586,8 +576,6 @@ fn steelseries_state(hub: &Hub, presence: Presence, level: Option<u8>, charge: C
 
 #[test]
 fn steelseries_nova_status_uses_exact_pid_scale_and_windows_report_id() {
-    // Linux hid-steelseries-arctis.c's separate Nova 7 scales and GG capture
-    // in Linux-Arctis-Manager nova_7_gen2.yaml; Nova 5X offset: CachyOS #628.
     for (pid, frame, level, charge) in [
         (0x2202, [0, 0xB0, 3, 3, 1, 0], 75, Charge::Charging),
         (0x22A1, [0, 0xB0, 3, 3, 3, 0], 3, Charge::Discharging),
@@ -625,7 +613,7 @@ fn steelseries_dongle_only_sends_once_per_proven_link_edge_and_one_shot() {
     steelseries_sent(hub.handle(HubInput::Resume, 3), None);
     steelseries_sent(hub.handle(HubInput::Tick, due - 1), None);
     steelseries_sent(hub.handle(HubInput::Tick, due), request);
-    // The first up notification, even after settling, is not a down→up edge.
+
     steelseries_sent(
         steelseries_input(&mut hub, OTHER, &[0, 0xB9, 3, 2], due + 1),
         None,
@@ -637,7 +625,6 @@ fn steelseries_dongle_only_sends_once_per_proven_link_edge_and_one_shot() {
     assert_eq!(hub.snapshot()[0].source, Source::Query);
     assert_eq!(hub.next_deadline(), None);
 
-    // Arctis-Sound-Manager #348, a Nova 5; trailing 02 is not the state byte.
     steelseries_sent(
         steelseries_input(&mut hub, OTHER, &[0, 0xB7, 79, 2], 2_100),
         None,
@@ -647,7 +634,7 @@ fn steelseries_dongle_only_sends_once_per_proven_link_edge_and_one_shot() {
         None,
     );
     steelseries_state(&hub, Presence::Online, Some(79), Charge::Charging);
-    // Link edges are presence only: the 79% keeps its age and source.
+
     let sampled = |hub: &Hub, at: Ms| {
         let state = &hub.snapshot()[0];
         assert_eq!((state.updated_ms, state.source), (at, Source::Push));
@@ -693,7 +680,7 @@ fn steelseries_dongle_only_sends_once_per_proven_link_edge_and_one_shot() {
     );
     steelseries_state(&hub, Presence::Offline, Some(79), Charge::Unknown);
     sampled(&hub, 2_101);
-    // The dongle can answer an explicit read even when its radio link is down.
+
     steelseries_sent(hub.handle(HubInput::RefreshNow, 910_004), request);
     steelseries_sent(
         steelseries_input(&mut hub, RX, &[0, 0xB0, 3, 0, 65, 2], 910_005),
@@ -704,7 +691,7 @@ fn steelseries_dongle_only_sends_once_per_proven_link_edge_and_one_shot() {
         steelseries_input(&mut hub, OTHER, &[0, 0xB9, 3, 2], 910_006),
         None,
     );
-    // A B0 reply that reports the headset down carries no usable level.
+
     steelseries_sent(
         steelseries_input(&mut hub, RX, &[0, 0xB0, 2, 0, 40, 2], 920_000),
         None,
@@ -731,7 +718,7 @@ fn steelseries_rearrival_link_up_before_b0_keeps_the_cached_sample_age() {
     let mut returned = steelseries_group(0x2232, 3, 65);
     returned.id = GroupId(2);
     steelseries_sent(hub.handle(HubInput::GroupArrived(returned), 10_010), None);
-    // B9 link-up arrives before the B0 reply re-establishes a level.
+
     steelseries_sent(
         steelseries_input(&mut hub, OTHER, &[0, 0xB9, 3, 2], 10_020),
         None,
@@ -743,8 +730,6 @@ fn steelseries_rearrival_link_up_before_b0_keeps_the_cached_sample_age() {
 
 #[test]
 fn steelseries_gamebuds_link_uses_b5_and_only_active_buds() {
-    // Linux-Arctis-Manager base_arctis_gamebuds_dongle.yaml (Windows fields),
-    // HeadsetControl steelseries_arctis_gamebuds.hpp (lower active-bud level).
     let mut hub = hub();
     steelseries_sent(
         hub.handle(HubInput::GroupArrived(steelseries_group(0x230A, 3, 65)), 0),
@@ -752,7 +737,7 @@ fn steelseries_gamebuds_link_uses_b5_and_only_active_buds() {
     );
     steelseries_sent(hub.handle(HubInput::Tick, 2_000), Some((0, 65)));
     assert!(steelseries_input(&mut hub, RX, &[0, 0xB0, 3, 3, 2, 2, 0, 0], 2_001).is_empty());
-    // On this PID B9 and BB are transparency and microphone mute, not link/charge.
+
     assert!(steelseries_input(&mut hub, OTHER, &[0, 0xB9, 3], 2_002).is_empty());
     assert!(steelseries_input(&mut hub, OTHER, &[0, 0xBB, 1], 2_003).is_empty());
     let request = Some((0, 65));
@@ -818,8 +803,6 @@ fn steelseries_gamebuds_link_uses_b5_and_only_active_buds() {
 
 #[test]
 fn steelseries_stations_keep_numbered_framing_and_only_track_headset() {
-    // arctis-omni-linux README Protocol; Linux-Arctis-Manager
-    // base_arctis_nova_pro_wireless.yaml; HeadsetControl #481 (Elite push).
     for (pid, interface, rid, raw, level, push_raw, push_level) in [
         (0x12E5, 4, 0x06, 5, 62, 7, 87),
         (0x2244, 3, 0x01, 99, 99, 95, 95),
@@ -913,17 +896,17 @@ fn steelseries_rejects_malformed_or_foreign_frames_and_unmatched_roles() {
     steelseries_state(&hub, Presence::Online, Some(100), Charge::Discharging);
     let original = hub.snapshot();
     for (collection, bytes) in [
-        (RX, &[0, 0xB0, 3, 1, 3][..]), // Missing the fifth payload byte.
+        (RX, &[0, 0xB0, 3, 1, 3][..]),
         (RX, &[0, 0xB0, 3, 5, 1, 0]),
         (RX, &[0, 0xB0, 9, 2, 1, 0]),
         (RX, &[0, 0xB0, 3, 2, 4, 0]),
         (RX, &[0, 0xB1, 3, 2, 1, 0]),
         (RX, &[1, 0xB0, 3, 2, 1, 0]),
-        (RX, &[0, 0xB9, 2]), // Events are not accepted on regular Nova command paths.
+        (RX, &[0, 0xB9, 2]),
         (OTHER, &[0, 0xB7, 5]),
         (OTHER, &[0, 0xB9]),
         (OTHER, &[0, 0xBB, 0xFF]),
-        (OTHER, &[0, 0xB5, 0, 0, 2, 2]), // Bluetooth event, not the 2.4 GHz link.
+        (OTHER, &[0, 0xB5, 0, 0, 2, 2]),
     ] {
         assert!(
             steelseries_input(&mut hub, collection, bytes, 2).is_empty(),
@@ -987,7 +970,6 @@ fn steelseries_rejects_malformed_or_foreign_frames_and_unmatched_roles() {
 
 #[test]
 fn steelseries_7_plus_passively_reads_both_documented_event_paths() {
-    // LAM arctis_7_plus.yaml kept if 3 from real hardware; GG declares if 5.
     let mut hub = hub();
     let group = steelseries_group(0x2212, 3, 65);
     steelseries_sent(hub.handle(HubInput::GroupArrived(group), 0), None);
@@ -1007,7 +989,7 @@ fn steelseries_an_expired_arrival_grant_is_not_retried() {
     let mut hub = hub();
     let group = steelseries_group(0x12E5, 4, 64);
     steelseries_sent(hub.handle(HubInput::GroupArrived(group), 0), None);
-    // The synthetic loop missed the default 10-second discovery grant.
+
     steelseries_sent(hub.handle(HubInput::Tick, 10_001), None);
     assert_eq!(hub.next_deadline(), None);
     steelseries_sent(hub.handle(HubInput::Tick, 100_000), None);
@@ -1037,7 +1019,6 @@ fn steelseries_station_unknown_push_charge_never_rearms_the_radio_edge() {
 
 #[test]
 fn steelseries_station_passive_b7_updates_an_existing_reading_without_radio_evidence() {
-    // HeadsetControl PR #584: Omni can interleave 07 B7 reports with B0 replies.
     let mut hub = hub();
     let group = steelseries_group(0x2290, 3, 64);
     steelseries_sent(hub.handle(HubInput::GroupArrived(group), 0), None);
@@ -1083,7 +1064,7 @@ fn steelseries_dongle_replays_charge_before_level_but_not_across_disconnect() {
         let group = steelseries_group(0x2232, 3, 65);
         steelseries_sent(hub.handle(HubInput::GroupArrived(group), 0), None);
         steelseries_sent(hub.handle(HubInput::Tick, 1_500), Some((0, 65)));
-        // ASM #348/#364: BB and B7 are independent notifications.
+
         assert!(steelseries_input(&mut hub, OTHER, &[0, 0xBB, 1, 2], 1_501).is_empty());
         assert!(
             hub.snapshot().is_empty(),
@@ -1173,8 +1154,6 @@ fn hyperx_input(hub: &mut Hub, now: Ms, width: usize, prefix: &[u8], expected: &
     hyperx_sent(out, width, expected);
 }
 
-// A94's Cloud III selector, HBM #13's Windows power bursts, and HaloBattery
-// #155's 0995 capture.
 #[test]
 fn hyperx_hx66_replays_only_one_shots_and_passive_changes() {
     for (pid, name) in [
@@ -1196,7 +1175,6 @@ fn hyperx_hx66_replays_only_one_shots_and_passive_changes() {
             &[0x66, 0x82],
         );
 
-        // A power-on burst and foreign query replies cannot advance our link request.
         hyperx_input(&mut hub, 1, 62, &[0x66, 0x0D, 0x0F, 0x51, 73], &[]);
         hyperx_input(&mut hub, 2, 62, &[0x66, 0x0F, 1], &[]);
         hyperx_input(&mut hub, 3, 62, &[0x66, 0x0B, 1], &[]);
@@ -1256,7 +1234,7 @@ fn hyperx_hx66_replays_only_one_shots_and_passive_changes() {
         hyperx_input(&mut hub, 600_020, 62, &[0x66, 0x82, 1], &[0x66, 0x89]);
         hyperx_input(&mut hub, 600_021, 62, &[0x66, 0x89, 0, 0, 0], &[]);
         assert_presence(&hub, Presence::Offline, Charge::Unknown);
-        // A real up echo may continue its existing grant, but isn't a reading.
+
         hyperx_sent(hub.handle(HubInput::RefreshNow, 600_022), 62, &[0x66, 0x82]);
         hyperx_input(&mut hub, 600_023, 62, &[0x66, 0x82, 1], &[0x66, 0x89]);
         assert_presence(&hub, Presence::Online, Charge::Unknown);
@@ -1266,8 +1244,6 @@ fn hyperx_hx66_replays_only_one_shots_and_passive_changes() {
     }
 }
 
-// HeadsetControl Alpha requests and HHS #26's interleaved 25 and 0B with
-// trailing payload.
 #[test]
 fn hyperx_alpha_keeps_audible_reads_after_a_push_without_charging_checks() {
     let mut hub = hub();
@@ -1500,8 +1476,6 @@ fn hyperx_universal_alpha() -> HidGroup {
     hyperx_universal_group(0x08BE, 0xFF13, 0xFF00)
 }
 
-// NGENUITY Haste 2 capture (ngenuity-linux-cli); Windows Alpha 2 capture
-// (HaloBattery #26) and HeadsetControl Alpha 2. All battery payloads are synthetic.
 #[test]
 fn hyperx_universal_valid_wake_push_cancels_grace_without_enabling_interval_reads() {
     for (pid, page, usage, kind) in [
@@ -1595,7 +1569,6 @@ fn hyperx_universal_sends_only_one_exact_fallback_after_a_valid_edge_without_a_p
     hyperx_input(&mut hub, 1000, 64, &[0xFB, 0x0A, 1], &[]);
     assert_eq!(hub.next_deadline(), Some(2002));
 
-    // A different echo/target, invalid level/status, and ACKs are not battery samples.
     for (index, frame) in [
         &[0x51, 3, 78, 0][..],
         &[0x51, 0x42, 78, 0],
@@ -1731,8 +1704,7 @@ fn hyperx_universal_status_down_cancels_wake(after_fallback: bool) {
     } else {
         2012
     };
-    // ngenuity-linux-cli Universal §3.3 and HeadsetControl Alpha 2:
-    // a target-zero 53 01 00 reports asleep/off, even on a shared HID handle.
+
     hyperx_input(&mut hub, down, 64, &[0x53, 1, 0], &[]);
     hyperx_sent(hub.handle(HubInput::Tick, 2015), 64, &[]);
     hyperx_input(&mut hub, 2016, 64, &[0x53, 1, 1], &[]);
@@ -1847,13 +1819,11 @@ fn hyperx_universal_denies_wrong_roles_and_unverified_targets() {
     }
 }
 
-// PML xlite_v4_wireless.py and issue #21: report 5 on MI_01. The test TLC's
-// usage and width are synthetic; only the report's documented bytes carry meaning.
 const SONIX_UP: &[u8] = &[0x05, 0x08, 0x01, 0x01];
 const SONIX_DOWN: &[u8] = &[0x05, 0x08, 0x02, 0x01];
 const SONIX_PUSH: &[u8] = &[0x05, 0x07, 0x01, 0x51, 0x01];
 const SONIX_PULSE: &[u8] = &[0x05, 0x0D, 0x64];
-// HaloBattery PR #213 and research §8.2: report ID, status, echo and wire byte 6.
+
 const SONIX_OK: &[u8] = &[0, 1, 0x08, 0x81, 1, 0, 0, 24];
 const SONIX_PENDING: &[u8] = &[0, 2, 0x08, 0x81, 1];
 const SONIX_ASLEEP: &[u8] = &[0, 5, 0x08, 0x81, 1];
@@ -2127,7 +2097,7 @@ fn sonix_rejects_wrong_echo_width_role_and_level_then_05_is_final() {
     sonix_send(sonix_input(&mut hub, 0, SONIX_PUSH), None);
     sonix_ready_mailbox(&mut hub, 0, SONIX_OK, 1_000);
     for (at, reply) in [
-        (20, SONIX_OK), // unchanged preflight latch is not a fresh reply
+        (20, SONIX_OK),
         (40, SONIX_FOREIGN),
         (60, &[0, 1, 0x08, 0x81, 1, 0, 0, 101][..]),
         (80, &[0, 5, 0x08, 0x85, 1][..]),

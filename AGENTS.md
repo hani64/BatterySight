@@ -7,12 +7,14 @@
 - `crates/core`: device logic (catalog, engines, hub, scheduler, history, settings). Portable: no Windows APIs.
 - `crates/win`: Windows I/O (HID, audio sessions, power, notifications, files, trace).
 - `crates/app`: the exe (taskbar widget, tray icons, menus, `--list`).
+- `docs`: centralized documentation ([`docs/README.md`](docs/README.md), including [`docs/safety.md`](docs/safety.md) for `unsafe` invariants).
 
 ## Rules
 
 - Never add a code path that queries an idle device. Only the scheduler decides when anything is sent; queries happen only on the events in README "How it reads batteries".
 - No network access, no telemetry, never keystroke or movement contents.
-- No blocking work on the UI thread. In `unsafe` code, check handle and COM lifetimes.
+- No blocking work on the UI thread. In `unsafe` code, check handle and COM lifetimes and document the invariants in [`docs/safety.md`](docs/safety.md).
+- Zero comments in source code (`crates/**/*.rs`, `crates/core/catalog/*.toml`, `crates/app/batterysight.rc`, `assets/**/*.py`, `.github/scripts/*.py`): no `//`, `///`, `//!`, `/* ... */`, `#[doc = ...]`, TOML `#`, or Python comments/docstrings. Document design, protocol, catalog, and safety details in `docs/` referencing exact file paths and symbol names.
 - An engine behaviour change needs a replay test (`crates/core/tests/hidpp_replay.rs` for HID++, `vendor_replay.rs` for the others).
 - PR titles: `area: lowercase summary` (CONTRIBUTING "Pull requests").
 - Catalog entries need a `status` and a `source` (CONTRIBUTING "Adding or fixing a device").
@@ -21,8 +23,8 @@
 
 ## Done means
 
-- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` and `cargo doc --workspace --no-deps --locked` (with `RUSTDOCFLAGS="-D warnings -A rustdoc::private_intra_doc_links"`) pass.
-- README updated for anything a user sees.
+- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` and `python .github/scripts/check_docs_policy.py` pass.
+- `docs/` updated for any new module, architecture/protocol change, or `unsafe` block; README updated for anything a user sees.
 
 ## Releases (maintainer)
 

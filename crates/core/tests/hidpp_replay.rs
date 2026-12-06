@@ -1,12 +1,3 @@
-//! Replays HID++ fixture transcripts through a real [`Hub`] with the built-in
-//! engines and checks every write against the transcript.
-//!
-//! Fixture lines are `out <short|long> <hex>` (a frame we write),
-//! `in <short|long> <hex>` (a frame we read), `@t+<ms>` (time passes, then the
-//! hub gets a `Tick`) or `resume` (the system resumed from sleep); `#` starts a
-//! comment. Each `in` and `resume` advances the clock by 1 ms. The `out` lines
-//! between two inputs are exactly the writes the first one causes.
-
 use batterysight_core::catalog::Catalog;
 use batterysight_core::hid::{
     Collection, CollectionId, GroupId, HidGroup, ReportKind, ReportOrigin,
@@ -47,13 +38,12 @@ source = "test"
 const SHORT: CollectionId = CollectionId(1);
 const LONG: CollectionId = CollectionId(2);
 
-/// One transcript line.
 enum Entry {
     In(CollectionId, Vec<u8>),
     Out(CollectionId, Vec<u8>),
-    /// Milliseconds that pass before the next `Tick`.
+
     Wait(u64),
-    /// System resume.
+
     Resume,
 }
 
@@ -144,7 +134,6 @@ fn headset() -> HidGroup {
     }
 }
 
-/// Final state of one device after the replay.
 struct Expect {
     key: &'static str,
     name: &'static str,
@@ -156,7 +145,6 @@ struct Expect {
     presence: Presence,
 }
 
-/// Replays `text` and returns the hub for state checks.
 fn replay(name: &str, text: &str, group: HidGroup) -> Hub {
     let entries = parse(name, text);
     let mut hub = Hub::new(Catalog::parse(CATALOG).unwrap(), Policy::default());
@@ -193,7 +181,6 @@ fn replay(name: &str, text: &str, group: HidGroup) -> Hub {
     hub
 }
 
-/// The writes in `out`.
 fn sends(out: Vec<HubOutput>) -> Vec<(CollectionId, Vec<u8>)> {
     out.into_iter()
         .filter_map(|o| match o {
@@ -229,7 +216,6 @@ fn check(hub: &Hub, name: &str, want: &Expect) {
     assert_eq!(s.presence, want.presence, "{name}");
 }
 
-/// The lines of `text` up to and including the first one containing `marker`.
 fn until(text: &str, marker: &str) -> String {
     let end = text
         .find(marker)
@@ -278,8 +264,7 @@ fn headset_long_only_discovery() {
             name: "PRO X Wireless Gaming Headset",
             kind: DeviceKind::Headset,
             via: Via::Usb,
-            // Charging at 3971 mV (ascending 14 %) after the discovery read 68 % discharging:
-            // a charge never reads below the level before it.
+
             level: Level::Percent(68),
             millivolts: Some(3971),
             charge: Charge::Charging,
@@ -324,7 +309,6 @@ fn headset_off_at_start() {
         &hub,
         name,
         &Expect {
-            // Unit id FFFFFFFF is a placeholder: pid and index instead.
             key: "logi:0ABA:255",
             name: "PRO X Wireless Gaming Headset",
             kind: DeviceKind::Headset,
@@ -337,7 +321,6 @@ fn headset_off_at_start() {
     );
 }
 
-/// The mouse of the c547 fixtures, registered at 80 %.
 fn c547_mouse() -> Expect {
     Expect {
         key: "logi:unit:1A2B3C4D",
@@ -395,8 +378,6 @@ fn c547_late_ping_reply_ignores_other_reports() {
     check(&hub, name, &c547_mouse());
 }
 
-/// The Superlight of the owner captures, named by its catalog entry (wireless PID 0x4093 from
-/// the receiver's 0x41); it calls itself "PRO X Wireless". Its unit id is a synthetic one.
 fn superlight(level: u8, presence: Presence) -> Expect {
     Expect {
         key: "logi:unit:1A2B3C4D",
@@ -410,7 +391,6 @@ fn superlight(level: u8, presence: Presence) -> Expect {
     }
 }
 
-/// The PRO X Wireless headset of the owner captures at `millivolts`, discharging.
 fn pro_x_headset(level: u8, millivolts: u16, presence: Presence) -> Expect {
     Expect {
         key: "logi:0ABA:255",
@@ -440,7 +420,7 @@ fn c547_superlight_arrival() {
 fn c547_superlight_resume() {
     let name = "c547-superlight-resume.txt";
     let text = include_str!("fixtures/hidpp/c547-superlight-resume.txt");
-    // Link lost after the 80 % read and push: asleep, level kept.
+
     let hub = replay(name, &until(text, "# +2669.168 s"), receiver());
     check(&hub, name, &superlight(80, Presence::Asleep));
     let hub = replay(name, text, receiver());
@@ -451,11 +431,10 @@ fn c547_superlight_resume() {
 fn headset_arrival() {
     let name = "0aba-headset-arrival.txt";
     let text = include_str!("fixtures/hidpp/0aba-headset-arrival.txt");
-    // Switched on: 0x0F81 = 3969 mV on the PRO X curve: 85 + 5 * (3969 - 3950) / (3993 - 3950),
-    // truncated.
+
     let hub = replay(name, &until(text, "# +45.038 s"), headset());
     check(&hub, name, &pro_x_headset(87, 3969, Presence::Online));
-    // Last switched on at 0x0F7E = 3966 mV (86 %), then off: asleep, level kept.
+
     let hub = replay(name, text, headset());
     check(&hub, name, &pro_x_headset(86, 3966, Presence::Asleep));
 }
@@ -468,7 +447,7 @@ fn headset_resume() {
         include_str!("fixtures/hidpp/0aba-headset-resume.txt"),
         headset(),
     );
-    // 0x0F62 = 3938 mV: 80 + 5 * (3938 - 3915) / (3950 - 3915), truncated.
+
     check(&hub, name, &pro_x_headset(83, 3938, Presence::Online));
 }
 
@@ -476,10 +455,10 @@ fn headset_resume() {
 fn headset_stalled_discovery_is_retried() {
     let name = "0aba-headset-stalled-discovery.txt";
     let text = include_str!("fixtures/hidpp/0aba-headset-stalled-discovery.txt");
-    // Before the retry nothing is registered, the broadcast included.
+
     let hub = replay(name, &until(text, "11 FF 06 00 0E B2 01"), headset());
     assert!(hub.snapshot().is_empty(), "{:?}", hub.snapshot());
-    // 0x0EB2 = 3762 mV on the PRO X curve: 50 + 5 * (3762 - 3758) / (3772 - 3758), truncated.
+
     let hub = replay(name, text, headset());
     check(&hub, name, &pro_x_headset(51, 3762, Presence::Online));
 }

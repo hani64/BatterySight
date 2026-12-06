@@ -1,10 +1,3 @@
-//! The user's options: device order, hidden devices, per-device low-battery thresholds and
-//! poll intervals, monitors, display mode and autostart, and their `settings.toml` form.
-//!
-//! The file is meant to stay hand-editable: keys are device keys, unknown fields are
-//! ignored (a newer version's file still loads), and any field of the wrong shape or out
-//! of range rejects the whole file, so a hand edit is never half applied.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::{self, Write as _};
 
@@ -13,16 +6,14 @@ use toml::Value;
 use crate::model::{DeviceKey, DeviceState};
 use crate::time::Ms;
 
-/// Low-battery alert level of a device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Threshold {
     Off,
-    /// Alert at or below this level, 1..=100.
+
     Percent(u8),
 }
 
 impl Threshold {
-    /// `self` with a percent clamped to 1..=100, the range a settings file accepts.
     fn clamped(self) -> Threshold {
         match self {
             Threshold::Off => Threshold::Off,
@@ -31,19 +22,16 @@ impl Threshold {
     }
 }
 
-/// Threshold of a device without a settings entry.
 pub const DEFAULT_THRESHOLD: Threshold = Threshold::Percent(15);
 
-/// Largest poll interval a settings file accepts, in minutes (one day); the smallest is 1.
 pub const INTERVAL_MAX_MIN: u16 = 1440;
 
-/// Taskbars that show the widget.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum MonitorChoice {
     #[default]
     All,
     Main,
-    /// The monitor with this device name (`GetMonitorInfoW`'s `szDevice`).
+
     Named(String),
 }
 
@@ -56,25 +44,22 @@ pub enum DisplayMode {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
-    /// User order of devices; devices not listed follow in snapshot order.
     pub order: Vec<DeviceKey>,
     pub hidden: BTreeSet<DeviceKey>,
     pub thresholds: BTreeMap<DeviceKey, Threshold>,
-    /// Minutes between battery checks while the device is in use, 1..=[`INTERVAL_MAX_MIN`];
-    /// the device's own minimum still applies.
+
     pub intervals: BTreeMap<DeviceKey, u16>,
     pub monitors: MonitorChoice,
     pub display: DisplayMode,
     pub autostart: bool,
-    /// Each device's last seen name, so the history can name devices not connected now.
+
     pub names: BTreeMap<DeviceKey, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingsError {
-    /// Not TOML.
     Toml(String),
-    /// A field of the wrong shape or out of range; holds the field and what is wrong.
+
     Invalid(String),
 }
 
@@ -165,7 +150,6 @@ impl Settings {
         Ok(settings)
     }
 
-    /// The `settings.toml` text, with a header comment describing the accepted values.
     pub fn to_toml(&self) -> String {
         let mut out = String::from(
             "# BatterySight settings. Keys are device keys.\n\
@@ -186,7 +170,7 @@ impl Settings {
             DisplayMode::Widget => "widget",
             DisplayMode::Tray => "tray",
         };
-        // Writing to a `String` cannot fail.
+
         let _ = writeln!(out, "order = {}", list(&mut self.order.iter()));
         let _ = writeln!(out, "hidden = {}", list(&mut self.hidden.iter()));
         let _ = writeln!(out, "monitors = {monitors}");
@@ -215,7 +199,6 @@ impl Settings {
         out
     }
 
-    /// The device's threshold, [`DEFAULT_THRESHOLD`] when it has none.
     pub fn threshold(&self, key: &DeviceKey) -> Threshold {
         self.thresholds
             .get(key)
@@ -223,19 +206,15 @@ impl Settings {
             .unwrap_or(DEFAULT_THRESHOLD)
     }
 
-    /// The device's poll interval in minutes; `None` when it has none, so the default applies
-    /// (10 minutes, or the device's minimum if that is longer).
     pub fn interval(&self, key: &DeviceKey) -> Option<u16> {
         self.intervals.get(key).copied()
     }
 
-    /// Sets `key`'s poll interval; minutes outside 1..=[`INTERVAL_MAX_MIN`] are clamped into it.
     pub fn set_interval(&mut self, key: &DeviceKey, minutes: u16) {
         self.intervals
             .insert(key.clone(), minutes.clamp(1, INTERVAL_MAX_MIN));
     }
 
-    /// Remembers the names of `states`; whether any was new or changed (and so needs saving).
     pub fn remember_names(&mut self, states: &[DeviceState]) -> bool {
         let mut changed = false;
         for s in states {
@@ -247,14 +226,12 @@ impl Settings {
         changed
     }
 
-    /// Forgets the names of devices for which `keep` is false; whether any was removed.
     pub fn forget_names(&mut self, keep: impl Fn(&DeviceKey) -> bool) -> bool {
         let before = self.names.len();
         self.names.retain(|key, _| keep(key));
         self.names.len() != before
     }
 
-    /// Every poll interval in milliseconds, as the scheduler takes them.
     pub fn interval_gaps(&self) -> HashMap<DeviceKey, Ms> {
         self.intervals
             .iter()
@@ -262,25 +239,21 @@ impl Settings {
             .collect()
     }
 
-    /// `states` in the user's order; devices not in it follow, in `states` order.
     pub fn ordered<'a>(&self, states: &'a [DeviceState]) -> Vec<&'a DeviceState> {
         let mut rank: HashMap<&DeviceKey, usize> = HashMap::new();
         for (i, key) in self.order.iter().enumerate() {
             rank.entry(key).or_insert(i);
         }
         let mut out: Vec<&DeviceState> = states.iter().collect();
-        // Stable: unknown devices keep their snapshot order behind the known ones.
+
         out.sort_by_key(|s| rank.get(&s.key).copied().unwrap_or(usize::MAX));
         out
     }
 
-    /// Swaps `key` with the nearest device before it in the order that is in `visible`
-    /// (the devices shown, in shown order); devices in between keep their places.
     pub fn move_left(&mut self, key: &DeviceKey, visible: &[DeviceKey]) {
         self.shift(key, visible, true);
     }
 
-    /// Like [`Settings::move_left`], towards the end.
     pub fn move_right(&mut self, key: &DeviceKey, visible: &[DeviceKey]) {
         self.shift(key, visible, false);
     }
@@ -293,13 +266,11 @@ impl Settings {
         }
     }
 
-    /// Sets `key`'s threshold; a percent outside 1..=100 is clamped into it.
     pub fn set_threshold(&mut self, key: &DeviceKey, threshold: Threshold) {
         self.thresholds.insert(key.clone(), threshold.clamped());
     }
 
     fn shift(&mut self, key: &DeviceKey, visible: &[DeviceKey], left: bool) {
-        // Shown devices the order does not list yet take their shown places at its end.
         for k in visible.iter().chain([key]) {
             if !self.order.contains(k) {
                 self.order.push(k.clone());
@@ -363,7 +334,6 @@ fn interval_of(value: &Value) -> Option<u16> {
     }
 }
 
-/// `s` as a TOML string, escaped as needed; also valid as a key.
 fn quote(s: &str) -> String {
     Value::String(s.to_owned()).to_string()
 }
@@ -475,7 +445,7 @@ mod tests {
         );
         assert_eq!(settings.display, DisplayMode::Tray);
         assert!(settings.autostart);
-        // A file from before names were kept.
+
         assert!(settings.names.is_empty());
 
         assert_eq!(Settings::from_toml(""), Ok(Settings::default()));
@@ -489,7 +459,7 @@ mod tests {
         let pad = state("pad:wgi:1");
         assert!(settings.remember_names(&[buds.clone(), pad.clone()]));
         assert_eq!(settings.names[&buds.key], "Galaxy Buds2");
-        // Unchanged: nothing to write.
+
         assert!(!settings.remember_names(&[buds.clone(), pad.clone()]));
         assert!(!settings.remember_names(&[]));
         buds.name = "My Buds".into();
@@ -510,7 +480,7 @@ mod tests {
             settings.names.keys().cloned().collect::<Vec<_>>(),
             keys(&["kept", "now"])
         );
-        // Nothing left to remove: nothing to write.
+
         assert!(!settings.forget_names(keep));
     }
 
@@ -569,18 +539,16 @@ mod tests {
         };
         let visible = keys(&["a", "b", "c"]);
 
-        // `h` is hidden: `b` swaps with `a`, `h` keeps its place.
         settings.move_left(&key("b"), &visible);
         assert_eq!(settings.order, keys(&["b", "h", "a", "c"]));
 
-        // Already first: nothing moves.
         let visible = keys(&["b", "a", "c"]);
         settings.move_left(&key("b"), &visible);
         assert_eq!(settings.order, keys(&["b", "h", "a", "c"]));
 
         settings.move_right(&key("a"), &visible);
         assert_eq!(settings.order, keys(&["b", "h", "c", "a"]));
-        // Already last.
+
         let visible = keys(&["b", "c", "a"]);
         settings.move_right(&key("a"), &visible);
         assert_eq!(settings.order, keys(&["b", "h", "c", "a"]));
@@ -592,7 +560,7 @@ mod tests {
             order: keys(&["a"]),
             ..Settings::default()
         };
-        // `x` and `y` are new: shown after `a`, in snapshot order.
+
         settings.move_left(&key("y"), &keys(&["a", "x", "y"]));
         assert_eq!(settings.order, keys(&["a", "y", "x"]));
     }
@@ -619,7 +587,6 @@ mod tests {
         assert_eq!(settings.threshold(&key("low")), Threshold::Percent(1));
         assert_eq!(settings.threshold(&key("high")), Threshold::Percent(100));
 
-        // Written directly into the map: the file still loads.
         settings
             .thresholds
             .insert(key("direct"), Threshold::Percent(0));
@@ -673,7 +640,6 @@ mod tests {
 
     #[test]
     fn intervals_out_of_range_are_clamped_never_saved() {
-        // Written directly into the map: the file still loads.
         let mut settings = Settings::default();
         settings.intervals.insert(key("low"), 0);
         settings.intervals.insert(key("high"), 5000);

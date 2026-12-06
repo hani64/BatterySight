@@ -1,25 +1,3 @@
-//! HID++ engine: event-first discovery and battery reading for Logitech
-//! receivers and directly attached devices.
-//!
-//! One engine serves one HID group. On the group's arrival grant it enables
-//! the receiver's connection notifications and asks the receiver to report
-//! every paired slot with a 0x41 link notification (falling back to pinging
-//! every slot when it will not), or pings a direct device. Each linked device
-//! is discovered once (protocol, battery feature, name, kind, unit id, first
-//! battery reading). Afterwards the engine lives on pushed reports: battery
-//! broadcasts and register notifications become `Update`s, receiver link
-//! notifications become `Asleep` or `Connected`. A device is only asked again
-//! under a grant the hub hands out for it.
-//!
-//! Every device index has at most one request in flight; a request
-//! unanswered within its timeout (1 s for the receiver itself, 4 s for a
-//! device) counts as no answer.
-//!
-//! A direct group whose discovery is cut short (silence, an unreachable error, a spent
-//! grant) asks for a rediscovery grant 2 s, 10 s and 60 s after its first, second and
-//! third failure, then waits for the next arrival, resume or refresh. One the device
-//! completes without anything to register (no battery feature) is not walked again.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::RangeInclusive;
 
@@ -40,62 +18,42 @@ use super::frame::{self, LONG, Reply, ReplyAddress, SHORT, SW_ID};
 
 pub(crate) const COMMAND_ROLE: CollectionRole = discovery::COMMAND;
 
-/// Timeout of a request to the receiver itself.
-/// Source: Solaar `base.py` `_RECEIVER_REQUEST_TIMEOUT` (0.9 s).
 const RECEIVER_TIMEOUT_MS: u32 = 1_000;
-/// Timeout of a request to a device (receiver slot or direct): an idle device
-/// may take over a second to wake (owner trace 2026-11-23: 443 to 1 288 ms).
-/// Source: Solaar `base.py` `_DEVICE_REQUEST_TIMEOUT` / `_PING_TIMEOUT` (4 s).
+
 pub const DEVICE_TIMEOUT_MS: u32 = 4_000;
-/// Least time between two activity reads of a device whose catalog entry has
-/// `no_in_use_push`, its floor in the scheduler (the default and user intervals never go
-/// below it): a headset's level moves about a point in 8 minutes of use (owner observation:
-/// ~5 points in 43 min), so 5 minutes keeps it current with few requests.
+
 pub const ACTIVITY_GAP_MS: Ms = 300_000;
-/// How long a direct group whose discovery registered nothing waits before it is discovered
-/// again, after its first, second and third failure; after the fourth it waits for the next
-/// arrival, resume or refresh. A freshly plugged PRO X Wireless dongle answered our ping but
-/// not the 0x0005 lookup that followed, while another HID++ client set it up, and broadcast
-/// its battery 1 to 13 s later (owner capture 2026-11-24).
+
 const REDISCOVERY_DELAYS_MS: [Ms; REDISCOVERIES as usize] = [2_000, 10_000, 60_000];
 
-/// How many given-up discovery lookups a receiver slot remembers for a late reply.
 const ABANDONED_LOOKUPS: usize = 4;
 
 const LOGITECH: u16 = 0x046D;
 
-// HID++ collections. Source: Linux kernel hid-logitech-dj.c / hid-logitech-hidpp.c
-// (vendor page 0xFF00: usage 1 short 7-byte reports, usage 2 long 20-byte
-// reports); HeadsetControl `logitech_g633_g933_935.hpp` (G headsets: 0xFF43/0x0202).
 const SHORT_USAGE: (u16, u16) = (0xFF00, 0x0001);
 const LONG_USAGES: [(u16, u16); 2] = [(0xFF00, 0x0002), (0xFF43, 0x0202)];
 const HEADSET_PAGE: u16 = 0xFF43;
 const SHORT_LEN: u16 = 7;
 const LONG_LEN: u16 = 20;
 
-/// Device index of a direct device, and of the receiver itself.
 const DIRECT: u8 = 0xFF;
-/// Device indices behind a receiver. Source: Solaar `receiver.py` (max 6 devices).
+
 const RECEIVER_SLOTS: RangeInclusive<u8> = 1..=6;
 
-/// Receiver sub id reporting a device's link state; `flags & 0x40` means link lost.
-// Source: Solaar `notifications.py` (0x41 DJ pairing), `hidpp10_constants.py`.
 const LINK_NOTIFICATION: u8 = 0x41;
 const LINK_LOST: u8 = 0x40;
-/// Receiver sub id for connect/disconnect events; address 0x02 means the device was unpaired.
-// Source: Solaar `notifications.py` (CONNECT_DISCONNECT 0x40, address 0x02 un-paired).
+
 const CONNECT_DISCONNECT: u8 = 0x40;
 const UNPAIRED: u8 = 0x02;
 
-/// One device index's exchange under a grant.
 #[derive(Debug)]
 struct Conversation {
     grant: GrantId,
     step: Step,
     found: Found,
-    /// The device is registered: the conversation ends in a [`Step::Read`], not a `Register`.
+
     known: bool,
-    /// A timed-out read was already asked again.
+
     retried: bool,
 }
 
@@ -115,42 +73,37 @@ impl Conversation {
 struct InFlight {
     conversation: Conversation,
     request: Request,
-    /// The software id the request went out with: only a reply carrying it is its answer.
+
     sw_id: u8,
-    /// A feature request, and the first to carry `sw_id` to its index: should it not go
-    /// out, the id was never sent there.
+
     first_sw_id_use: bool,
-    /// The hub refused it or the transport could not start it: it answers no reply, and
-    /// timing out it gives up nothing.
+
     unsent: bool,
     deadline: Ms,
 }
 
-/// A discovered device.
 #[derive(Debug)]
 struct Device {
     key: DeviceKey,
     decoder: Decoder,
-    /// Battery feature index (HID++ 2.0 only).
+
     battery_fi: u8,
     identity: IdentityFeatures,
-    /// The device's charge so far, for a charging curve.
+
     charge: ChargeTrack,
 }
 
-/// What is left of a grant we were handed.
 #[derive(Debug)]
 struct Budget {
     remaining: u16,
     expires_ms: Ms,
 }
 
-/// What a battery payload says.
 enum Outcome {
     Reading(Reading),
-    /// The device answered that it is off (0x1F20 with unknown flags).
+
     Offline,
-    /// Nothing usable (e.g. a truncated payload).
+
     Nothing,
 }
 
@@ -158,60 +111,45 @@ pub struct HidppEngine {
     group_key: DeviceKey,
     pid: u16,
     product: String,
-    /// Report id and collection every request is written with.
+
     report_id: u8,
     out: CollectionId,
     receiver: bool,
     fallback_kind: DeviceKind,
     curve: VoltageCurve,
     query_wakes: bool,
-    /// The catalog entry's `no_in_use_push`: the device is read on activity instead.
+
     no_in_use_push: bool,
     devices: BTreeMap<u8, Device>,
     in_flight: BTreeMap<u8, InFlight>,
-    /// Software id of the next feature request per index ([`SW_ID`] when absent); an
-    /// index's moves on whenever a request to it is given up ([`frame::next_sw_id`]), so
-    /// its late reply is not taken for a later request's. Replies are matched per index,
-    /// so timeouts on other slots never cycle an index back to an id it gave up. Kept
-    /// across `forget`: a late reply to a forgotten slot still has nothing to answer.
+
     sw_ids: BTreeMap<u8, u8>,
-    /// The software ids sent to each index so far, bit `n` for id `n`: a reply carrying
-    /// one of them may be a late answer of ours.
+
     sent_ids: BTreeMap<u8, u16>,
-    /// Ids of ours seen on another program's replies from each index (bit `n` for id
-    /// `n`): a request to that index carrying one could take that program's reply for
-    /// its answer, so the index's ids skip them. Per index, as replies are matched.
+
     foreign_ids: BTreeMap<u8, u16>,
-    /// The software id of the last feature request given up on each index: its late reply
-    /// may still come, so the index's next id is never it.
+
     abandoned_ids: BTreeMap<u8, u8>,
-    /// The software ids of the pings given up on each index (bit `n` for id `n`): only a
-    /// ping reply carrying one is a slot's late reply. A set, as the reply to an earlier
-    /// ping may come after a later one was given up too; at most the four ids of ours.
+
     abandoned_pings: BTreeMap<u8, u16>,
-    /// The discovery lookups given up on each receiver slot after its ping was answered,
-    /// with their software ids, the latest [`ABANDONED_LOOKUPS`]: a reply matching one
-    /// exactly (feature index, function and id) is the slot's late reply too.
+
     abandoned_lookups: BTreeMap<u8, Vec<(Request, u8)>>,
-    /// Indices whose link came up while unknown: discovered on the next group grant.
+
     pending: BTreeSet<u8>,
-    /// Slots whose one late-reply rediscovery is used up; re-armed by a 0x41 for
-    /// the slot, by `forget` or by a successful discovery.
+
     late_used: BTreeSet<u8>,
-    /// Wireless product id per receiver slot, from the slot's last 0x41.
+
     wpids: BTreeMap<u8, u16>,
     budgets: HashMap<GrantId, Budget>,
-    /// A direct group's discovery is running under an arrival or rediscovery grant.
+
     discovering: bool,
-    /// The running direct discovery was cut short by silence, an unreachable error or a
-    /// spent grant, rather than completed by the device.
+
     unanswered: bool,
-    /// A direct discovery completed without a device to register (no battery feature):
-    /// the group is not walked again.
+
     settled: bool,
-    /// Direct discoveries cut short since the last arrival grant.
+
     failures: usize,
-    /// When to ask for the next rediscovery: one-shot, set by a failed discovery.
+
     retry_at: Option<Ms>,
 }
 
@@ -253,7 +191,6 @@ impl HidppEngine {
         }
     }
 
-    /// Report ID for a Logitech HID++ collection with its documented command width.
     pub(crate) fn command_report(c: &Collection) -> Option<u8> {
         let (report_id, width) = Self::report_shape(c)?;
         (c.output_len == width).then_some(report_id)
@@ -314,7 +251,6 @@ impl HidppEngine {
     }
 
     fn device_key(&self, index: u8, unit: u32) -> DeviceKey {
-        // 0xFFFFFFFF is a placeholder (the PRO X Wireless dongle reports it), not an identity.
         if unit != 0 && unit != u32::MAX {
             DeviceKey(format!("logi:unit:{unit:08X}"))
         } else {
@@ -322,8 +258,6 @@ impl HidppEngine {
         }
     }
 
-    /// Whether `key` is one [`HidppEngine::device_key`] builds without a unit id
-    /// (`logi:<PID>:<index>`): identical devices present at once share it.
     pub fn is_fallback_key(key: &DeviceKey) -> bool {
         key.0
             .strip_prefix("logi:")
@@ -336,7 +270,6 @@ impl HidppEngine {
             })
     }
 
-    /// How long a request to `index` may stay unanswered.
     fn timeout(&self, index: u8) -> u32 {
         if self.receiver && index == DIRECT {
             RECEIVER_TIMEOUT_MS
@@ -345,7 +278,6 @@ impl HidppEngine {
         }
     }
 
-    /// Takes one send from `grant`'s budget.
     fn spend(&mut self, grant: GrantId, now: Ms) -> bool {
         match self.budgets.get_mut(&grant) {
             Some(b) if b.remaining > 0 && now <= b.expires_ms => {
@@ -369,8 +301,6 @@ impl HidppEngine {
         (c.grant == grant).then_some(c)
     }
 
-    /// Sends the request for `c`'s step to `index`. Without budget left the
-    /// conversation ends quietly: the device did nothing wrong.
     fn issue(&mut self, index: u8, c: Conversation, now: Ms, actions: &mut Vec<Action>) {
         let Some(request) = self.request(index, &c) else {
             return;
@@ -382,18 +312,17 @@ impl HidppEngine {
             return;
         }
         if let Some(replaced) = self.in_flight.remove(&index) {
-            // Replaced unanswered: its reply may still come.
             self.give_up_request(index, &replaced);
         }
         let mut sw_id = self.sw_id(index);
-        // Another program was seen using it since it was picked: move on if we can.
+
         if self.foreign(index, sw_id)
             && let Some(free) = self.next_free(index, sw_id)
         {
             sw_id = free;
             self.sw_ids.insert(index, free);
         }
-        // Register requests carry no software id.
+
         let first_sw_id_use =
             matches!(request, Request::Feature { .. }) && !self.sent(index, sw_id);
         if first_sw_id_use {
@@ -420,17 +349,10 @@ impl HidppEngine {
         );
     }
 
-    /// Software id of the next feature request to `index`.
     fn sw_id(&self, index: u8) -> u8 {
         self.sw_ids.get(&index).copied().unwrap_or(SW_ID)
     }
 
-    /// A request to `index` is dropped unanswered: later requests to it go out with the
-    /// next software id another program has not been seen using, so its reply, should it
-    /// still come, answers none of them. With every other id taken, simply the next one.
-    /// A register request's reply cannot pass for a feature reply: no new id for it.
-    /// A request that never went out has no late reply: its id stays, and so does the
-    /// record of the last one given up.
     fn give_up_request(&mut self, index: u8, dropped: &InFlight) {
         if dropped.unsent || !matches!(dropped.request, Request::Feature { .. }) {
             return;
@@ -438,7 +360,7 @@ impl HidppEngine {
         self.abandoned_ids.insert(index, dropped.sw_id);
         match dropped.conversation.step {
             Step::Ping => *self.abandoned_pings.entry(index).or_default() |= 1 << dropped.sw_id,
-            // A lookup comes only after the slot answered its ping.
+
             Step::Read => {}
             _ if self.receiver && RECEIVER_SLOTS.contains(&index) => {
                 let lookups = self.abandoned_lookups.entry(index).or_default();
@@ -451,7 +373,6 @@ impl HidppEngine {
         }
         let current = self.sw_id(index);
         let next = self.next_free(index, current).unwrap_or_else(|| {
-            // Every other id is taken: the next one that was not just given up.
             let next = frame::next_sw_id(current);
             if self.abandoned(index, next) {
                 frame::next_sw_id(next)
@@ -462,8 +383,6 @@ impl HidppEngine {
         self.sw_ids.insert(index, next);
     }
 
-    /// The first id after `current` that no other program was seen using on `index` and
-    /// that is not the one `index` last gave up; `None` when there is none.
     fn next_free(&self, index: u8, current: u8) -> Option<u8> {
         let mut next = frame::next_sw_id(current);
         while next != current {
@@ -475,29 +394,22 @@ impl HidppEngine {
         None
     }
 
-    /// Whether `sw_id` is the one `index` last gave up.
     fn abandoned(&self, index: u8, sw_id: u8) -> bool {
         self.abandoned_ids.get(&index) == Some(&sw_id)
     }
 
-    /// Whether another program was seen using `sw_id` on `index`.
     fn foreign(&self, index: u8, sw_id: u8) -> bool {
         self.foreign_ids
             .get(&index)
             .is_some_and(|ids| ids & 1 << sw_id != 0)
     }
 
-    /// Whether `sw_id` went out with a request to `index`.
     fn sent(&self, index: u8, sw_id: u8) -> bool {
         self.sent_ids
             .get(&index)
             .is_some_and(|ids| ids & 1 << sw_id != 0)
     }
 
-    /// Notes the software id of `frame`, which answers none of our requests: one of ours
-    /// that never went to its index is another program's. HID++ 1.0 notifications share
-    /// the shape of a feature report but carry data where the id would be (a 0x0D battery
-    /// notification's byte 3 is the percent), so they are left out.
     fn note_foreign(&mut self, frame: &[u8]) {
         let Some((index, sw_id)) = frame::feature_sw_id(frame) else {
             return;
@@ -508,7 +420,7 @@ impl HidppEngine {
         {
             return;
         }
-        // A direct device may answer as index 0x00 instead of 0xFF.
+
         let index = if !self.receiver && index == 0 {
             DIRECT
         } else {
@@ -526,7 +438,6 @@ impl HidppEngine {
         }
     }
 
-    /// Pings each idle index in `indices`.
     fn discover(
         &mut self,
         indices: impl IntoIterator<Item = u8>,
@@ -541,8 +452,6 @@ impl HidppEngine {
         }
     }
 
-    /// The group's own discovery under an arrival or rediscovery grant: the receiver
-    /// conversation, or a direct device's ping unless an earlier walk found nothing to show.
     fn start_discovery(&mut self, grant: GrantId, now: Ms, actions: &mut Vec<Action>) {
         if self.in_flight.contains_key(&DIRECT) {
             return;
@@ -557,11 +466,6 @@ impl HidppEngine {
         }
     }
 
-    /// Ends a direct group's discovery once nothing is in flight. A walk the device
-    /// completed without a device to register settles the group: it is not walked again.
-    /// One cut short by silence, an unreachable error or a spent grant is retried after the
-    /// next of [`REDISCOVERY_DELAYS_MS`] (reported as [`Action::Rediscover`] by `on_tick`),
-    /// or given up once those are used, or at once when a query wakes the device.
     fn settle_discovery(&mut self, now: Ms, actions: &mut Vec<Action>) {
         if !self.discovering || self.in_flight.contains_key(&DIRECT) {
             return;
@@ -603,20 +507,16 @@ impl HidppEngine {
         Self::outcome(decoder, p, r)
     }
 
-    /// What `r`, decoded by `decoder` from `p`, says.
     fn outcome(decoder: Decoder, p: &[u8], r: Reading) -> Outcome {
         if r.online {
             Outcome::Reading(r)
         } else if decoder == Decoder::Adc && p.len() >= 3 {
-            // Only a full 0x1F20 payload with unknown flags means the headset is
-            // off; a truncated one is no reading at all.
             Outcome::Offline
         } else {
             Outcome::Nothing
         }
     }
 
-    /// Moves `c` on after `reply` to its request on `index`.
     fn advance(
         &mut self,
         index: u8,
@@ -639,7 +539,6 @@ impl HidppEngine {
             self.unanswered = true;
         }
         match discovery::advance(c.step, &mut c.found, reply) {
-            // A known device re-enabled its notifications: read with what we know.
             Next::Ask(Step::Battery) if c.known => {
                 c.step = Step::Read;
                 self.issue(index, c, now, actions);
@@ -649,22 +548,20 @@ impl HidppEngine {
                 self.issue(index, c, now, actions);
             }
             Next::Discovered(p) => self.discovered(index, c.found, Some(p), actions),
-            // Receiver notifications set up (or refused): ask it to report its slots.
+
             Next::Done if matches!(c.step, Step::GetNotifications | Step::SetNotifications(_)) => {
                 c.step = Step::NotifyDevices;
                 self.issue(index, c, now, actions);
             }
-            // The receiver now sends a 0x41 per paired slot.
+
             Next::Done if c.step == Step::NotifyDevices && matches!(reply, Reply::Ok(_)) => {}
-            // It refused: find the devices by pinging every slot.
+
             Next::Done if c.step == Step::NotifyDevices => {
                 self.discover(RECEIVER_SLOTS, c.grant, now, actions);
             }
-            // A known device answered with an error: same meaning as on a read.
+
             Next::Done if c.known => self.read_reply(index, reply, actions),
-            // A direct device found its battery feature but the battery did not answer
-            // (owner trace 2026-11-23: headset off, dongle on → Err20 0x05). No link-up
-            // notification will bring it back, so register it asleep now.
+
             Next::Done
                 if c.step == Step::Battery
                     && self.is_direct(index)
@@ -682,13 +579,10 @@ impl HidppEngine {
         }
     }
 
-    /// The device behind a direct (non-receiver) group.
     fn is_direct(&self, index: u8) -> bool {
         !self.receiver && index == DIRECT
     }
 
-    /// Registers the device on `index` from its first battery payload `p`;
-    /// `None` (the first read failed) registers it asleep without a level.
     fn discovered(&mut self, index: u8, found: Found, p: Option<&[u8]>, actions: &mut Vec<Action>) {
         let Some((decoder, battery_fi)) = found.battery else {
             return;
@@ -714,7 +608,6 @@ impl HidppEngine {
             Via::Usb
         });
 
-        // The same device may have moved to another index (re-pairing).
         self.devices.retain(|_, d| d.key != key);
         self.late_used.remove(&index);
         self.devices.insert(
@@ -746,7 +639,6 @@ impl HidppEngine {
         });
     }
 
-    /// Handles the answer to a known device's battery read.
     fn read_reply(&mut self, index: u8, reply: Reply<'_>, actions: &mut Vec<Action>) {
         let curve = self.curve;
         let Some(d) = self.devices.get_mut(&index) else {
@@ -764,10 +656,7 @@ impl HidppEngine {
                 Outcome::Offline => actions.push(Action::Asleep(d.key.clone())),
                 Outcome::Nothing => {}
             },
-            // Source: Solaar `base.py` (0x04 connect fail, 0x08 "no device with that number
-            // currently accessible", 0x09 resource error); kernel hid-logitech-hidpp.c treats 0x08
-            // and 0x09 alike as "device might not be connected". Hardware: an idle Superlight behind
-            // a LIGHTSPEED receiver answers 0x08. Unpairing is the receiver's 0x40/0x02 notification.
+
             Reply::Err20(_)
             | Reply::Err10(ERR_CONNECT_FAIL | ERR_UNKNOWN_DEVICE | ERR_RESOURCE_ERROR) => {
                 d.charge.reset();
@@ -777,7 +666,6 @@ impl HidppEngine {
         }
     }
 
-    /// The device on `index` is gone (unpaired): drop it so the next link-up rediscovers the index.
     fn forget(&mut self, index: u8, actions: &mut Vec<Action>) {
         if let Some(dropped) = self.in_flight.remove(&index) {
             self.give_up_request(index, &dropped);
@@ -789,7 +677,6 @@ impl HidppEngine {
         }
     }
 
-    /// A report that answers no request: a broadcast or notification. Never sends.
     fn on_event(&mut self, frame: &[u8], actions: &mut Vec<Action>) {
         let &[report, index, sub, address, ..] = frame else {
             return;
@@ -813,7 +700,7 @@ impl HidppEngine {
         if self.receiver && RECEIVER_SLOTS.contains(&index) && self.answers_given_up(index, frame) {
             self.late_reply(index, actions);
         }
-        // A direct device may report as index 0x00 instead of 0xFF.
+
         let index = if !self.receiver && index == 0 {
             DIRECT
         } else {
@@ -824,8 +711,6 @@ impl HidppEngine {
             return;
         };
         let outcome = match d.decoder {
-            // Source: kernel hid-logitech-hidpp.c / Solaar `notifications.py`:
-            // short register notifications carry the register payload from byte 3.
             Decoder::Reg0D | Decoder::Reg07 if report == SHORT => {
                 let p = &frame[3..];
                 match sub {
@@ -839,7 +724,7 @@ impl HidppEngine {
                 }
             }
             Decoder::Reg0D | Decoder::Reg07 => return,
-            // HID++ 2.0 broadcasts: battery feature index, function 0, software id 0.
+
             _ if sub == d.battery_fi && address == 0x00 => {
                 Self::interpret(curve, d.decoder, &frame[4..], &mut d.charge)
             }
@@ -858,23 +743,19 @@ impl HidppEngine {
         }
     }
 
-    /// Receiver 0x41 link notification for `index`.
-    // Source: Solaar `notifications.py` (DJ pairing / 0x41 link status handling).
     fn on_link(&mut self, index: u8, frame: &[u8], actions: &mut Vec<Action>) {
         let Some(&flags) = frame.get(4) else {
             return;
         };
         let lost = flags & LINK_LOST != 0;
-        // Bytes 5..7: the slot's wireless product id, little-endian; zero means not reported.
-        // Source: Linux hid-logitech-dj.c (HIDPP_PARAM_EQUAD_LSB/MSB of the 0x41 notification);
-        // owner capture 2026-11-23: `93 40` from a mouse whose 0x0003 model id is 4093.
+
         if let Some(&[lo, hi]) = frame.get(5..7)
             && RECEIVER_SLOTS.contains(&index)
             && u16::from_le_bytes([lo, hi]) != 0
         {
             self.wpids.insert(index, u16::from_le_bytes([lo, hi]));
         }
-        // The receiver vouches for the slot again: a late reply may rediscover it once more.
+
         self.late_used.remove(&index);
         if let Some(d) = self.devices.get(&index) {
             actions.push(if lost {
@@ -883,19 +764,11 @@ impl HidppEngine {
                 Action::Connected(d.key.clone())
             });
         } else if !lost && RECEIVER_SLOTS.contains(&index) && !self.in_flight.contains_key(&index) {
-            // New pairing, or a device that slept through our arrival pings.
             self.pending.insert(index);
             actions.push(Action::Connected(self.group_key.clone()));
         }
     }
 
-    /// An answer to one of our requests from slot `index` that came after its
-    /// timeout: the device is there and awake. If the slot is still unknown,
-    /// discover it as on a link-up (an already linked device sends no 0x41) —
-    /// once: a device that keeps answering too late is not pinged forever.
-    /// Whether `frame` from receiver slot `index` answers a request the slot gave up: a ping
-    /// reply (root feature, function 1, our mark echoed) with the id of one of its given-up
-    /// pings, or a successful reply matching one of its given-up lookups exactly.
     fn answers_given_up(&self, index: u8, frame: &[u8]) -> bool {
         let &[_, _, sub, address, ..] = frame else {
             return false;
@@ -909,7 +782,6 @@ impl HidppEngine {
                 .is_some_and(|ids| ids & 1 << (address & 0x0F) != 0);
         ping || self.abandoned_lookups.get(&index).is_some_and(|lookups| {
             lookups.iter().any(|&(request, sw_id)| {
-                // An error answer says the device cannot be reached: no sign of life.
                 matches!(
                     request.reply(frame, ReplyAddress::Exact(index), sw_id),
                     Reply::Ok(_)
@@ -999,8 +871,6 @@ impl Engine for HidppEngine {
         if grant.subject == self.group_key {
             match grant.trigger {
                 Trigger::Arrival | Trigger::Rediscovery => {
-                    // An arrival grant (also a resume's or refresh's for a group that
-                    // registered nothing) starts the retries over.
                     if grant.trigger == Trigger::Arrival {
                         self.failures = 0;
                         self.retry_at = None;
@@ -1015,9 +885,6 @@ impl Engine for HidppEngine {
         } else if let Some((&index, d)) = self.devices.iter().find(|(_, d)| d.key == grant.subject)
             && !self.in_flight.contains_key(&index)
         {
-            // HID++ 1.0 devices lose their battery notification flag across a
-            // power cycle; set it again on every link-up before reading.
-            // Source: Solaar `device.py` (re-enables notifications when a device becomes active).
             let hidpp10 = matches!(d.decoder, Decoder::Reg0D | Decoder::Reg07);
             let c = if grant.trigger == Trigger::Connected && hidpp10 {
                 Conversation {
@@ -1043,9 +910,8 @@ impl Engine for HidppEngine {
             return Vec::new();
         }
         let mut actions = Vec::new();
-        // Replies may come on either collection of the group.
+
         let answer = self.in_flight.iter().find_map(|(&index, f)| {
-            // A request that never went out answers nothing.
             if f.unsent {
                 return None;
             }
@@ -1085,7 +951,7 @@ impl Engine for HidppEngine {
             return;
         }
         f.unsent = true;
-        // The id never went out with it: a reply carrying it is not a late one of ours.
+
         if f.first_sw_id_use {
             f.first_sw_id_use = false;
             if let Some(ids) = self.sent_ids.get_mut(&index) {
@@ -1111,7 +977,6 @@ impl Engine for HidppEngine {
                 self.unanswered = true;
             }
             match f.conversation.step {
-                // The receiver did not answer: still ask it to report its slots.
                 Step::GetNotifications | Step::SetNotifications(_) => {
                     let c = Conversation {
                         step: Step::NotifyDevices,
@@ -1119,7 +984,7 @@ impl Engine for HidppEngine {
                     };
                     self.issue(index, c, now, &mut actions);
                 }
-                // No slot report either: find the devices by pinging every slot.
+
                 Step::NotifyDevices => {
                     self.discover(RECEIVER_SLOTS, f.conversation.grant, now, &mut actions);
                 }
@@ -1128,29 +993,21 @@ impl Engine for HidppEngine {
                         continue;
                     };
                     if !(self.receiver && RECEIVER_SLOTS.contains(&index)) {
-                        // A direct device that stays silent is gone.
                         d.charge.reset();
                         actions.push(Action::Asleep(d.key.clone()));
                     } else if !f.conversation.retried {
-                        // A receiver reports a sleeping device with an error, so
-                        // silence is a lost reply: ask once more within the grant.
-                        // Only a grant that outlives the timeout allows it: a Connected
-                        // grant (10 s) does, a Resume/RefreshNow grant (3 s) has expired,
-                        // so `issue` sends nothing and presence stays as it is.
                         let again = Conversation {
                             retried: true,
                             ..f.conversation
                         };
                         self.issue(index, again, now, &mut actions);
                     }
-                    // A second silence leaves presence as it is.
                 }
-                // A direct device's first battery read stayed silent: register it asleep.
+
                 Step::Battery if self.is_direct(index) => {
                     self.discovered(index, f.conversation.found, None, &mut actions);
                 }
-                // Discovery: absent or asleep. A receiver slot's next link notification
-                // brings it back; a direct group is retried by `settle_discovery`.
+
                 _ => {}
             }
         }
@@ -1276,28 +1133,24 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         }
     }
 
-    /// Short frame, zero-padded to 7 bytes.
     fn s(head: &[u8]) -> Vec<u8> {
         let mut f = head.to_vec();
         f.resize(7, 0);
         f
     }
 
-    /// Long frame, zero-padded to 20 bytes.
     fn l(head: &[u8]) -> Vec<u8> {
         let mut f = head.to_vec();
         f.resize(20, 0);
         f
     }
 
-    /// HID++ 2.0 feature request or reply `frame` carrying software id `sw_id`.
     fn sw(mut frame: Vec<u8>, sw_id: u8) -> Vec<u8> {
         let at = if frame[2] == 0xFF { 4 } else { 3 };
         frame[at] = frame[at] & 0xF0 | sw_id;
         frame
     }
 
-    /// `script` with every frame carrying software id `sw_id`.
     fn script_sw(script: Vec<(Vec<u8>, Vec<u8>)>, sw_id: u8) -> Vec<(Vec<u8>, Vec<u8>)> {
         script
             .into_iter()
@@ -1315,7 +1168,6 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         }
     }
 
-    /// [`grant`] handed out at `now`, valid for the discovery policy's 10 s.
     fn grant_at(id: u32, subject: &DeviceKey, trigger: Trigger, now: Ms) -> Grant {
         Grant {
             expires_ms: now + 10_000,
@@ -1370,7 +1222,6 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         }
     }
 
-    /// Feeds each reply and checks it triggers exactly the paired request.
     fn run(e: &mut HidppEngine, script: &[(Vec<u8>, Vec<u8>)], now: Ms) {
         for (i, (reply, want)) in script.iter().enumerate() {
             let actions = input(e, LONG_C, reply, now);
@@ -1378,14 +1229,10 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         }
     }
 
-    /// The receiver's "report every paired slot" write (register 0x02 = 0x02).
     fn notify_devices() -> Vec<u8> {
         s(&[0x10, 0xFF, 0x80, 0x02, 0x02, 0x00, 0x00])
     }
 
-    /// Receiver after arrival with wireless notifications already on and the
-    /// register 0x02 write refused, so the slot ping sweep runs: pings 1..=6
-    /// outstanding, sent at t = 1.
     fn receiver_pinging() -> HidppEngine {
         let mut e = HidppEngine::new(&receiver_group(), &catalog());
         let gk = e.group_key();
@@ -1411,7 +1258,6 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         e
     }
 
-    /// Receiver after arrival whose register 0x02 write was acknowledged: waiting for 0x41s.
     fn receiver_notified() -> HidppEngine {
         let mut e = HidppEngine::new(&receiver_group(), &catalog());
         let gk = e.group_key();
@@ -1429,7 +1275,6 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         e
     }
 
-    /// Replies of the mouse on index 1 from its ping up to unit id, each with the request it triggers.
     fn mouse_script() -> Vec<(Vec<u8>, Vec<u8>)> {
         vec![
             (
@@ -1458,7 +1303,6 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         ]
     }
 
-    /// Receiver with the mouse registered on index 1 and no conversation left.
     fn mouse_engine() -> HidppEngine {
         let mut e = receiver_pinging();
         for i in 2..=6 {
@@ -1472,7 +1316,6 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         e
     }
 
-    /// Replies of the headset from its ping up to the 0x1F20 lookup, each with the request it triggers.
     fn headset_script() -> Vec<(Vec<u8>, Vec<u8>)> {
         let get = |hi, lo| l(&[0x11, 0xFF, 0x00, 0x0B, hi, lo]);
         let found = |fi| l(&[0x11, 0xFF, 0x00, 0x0B, fi]);
@@ -1490,7 +1333,6 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         ]
     }
 
-    /// Runs the headset's arrival with `catalog` and returns the engine and its `Register`.
     fn headset_with(catalog: &Catalog) -> (HidppEngine, Vec<Action>) {
         let mut e = HidppEngine::new(&headset_group(), catalog);
         let gk = e.group_key();
@@ -1516,7 +1358,6 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         e
     }
 
-    /// Every `in` frame of every fixture.
     fn fixture_inputs() -> Vec<Vec<u8>> {
         let mut frames = Vec::new();
         for text in FIXTURES {
@@ -1655,11 +1496,10 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
                 wpid: None,
             }]
         );
-        // Pings 2..=6 went out at t = 1 and are still unanswered (device timeout 4 s).
+
         assert_eq!(e.next_deadline(), Some(4_001));
     }
 
-    /// Feeds the 0x41 `link` for slot 1, discovers the mouse and returns its `Register` wpid.
     fn link_up_registers(e: &mut HidppEngine, link: [u8; 7], now: Ms) -> Option<u16> {
         let gk = e.group_key();
         let a = input(e, SHORT_C, &link, now);
@@ -1680,8 +1520,7 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
     #[test]
     fn receiver_slot_registers_with_wireless_pid_from_link_notification() {
         let mut e = receiver_notified();
-        // Owner capture 2026-11-23: link up on slot 1, wireless PID 0x4093 little-endian in
-        // bytes 5..7 (the device's own 0x0003 model id says 4093 too).
+
         let wpid = link_up_registers(&mut e, [0x10, 1, 0x41, 0x11, 0xA2, 0x93, 0x40], 3);
         assert_eq!(wpid, Some(0x4093));
     }
@@ -1707,7 +1546,6 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         );
         assert_eq!(a, vec![Action::Unregister(mouse_key())]);
 
-        // A new pairing on the slot whose 0x41 carries no wireless PID.
         let wpid = link_up_registers(&mut e, [0x10, 1, 0x41, 0x11, 0xA2, 0x00, 0x00], 11);
         assert_eq!(wpid, None);
     }
@@ -1760,7 +1598,7 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
             a,
             vec![send(l(&[0x11, 0xFF, 0x00, 0x1B, 0x00, 0x00, 0x5A]))]
         );
-        // A direct device gets the device timeout.
+
         assert_eq!(e.next_deadline(), Some(4_000));
         for (i, (reply, want)) in headset_script().into_iter().enumerate() {
             let a = input(&mut e, LONG_C, &reply, 1);
@@ -1802,7 +1640,7 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         let [Action::Register { initial, .. }] = a.as_slice() else {
             panic!("{a:?}");
         };
-        // HeadsetControl G633 curve: 3828 mV lies between 3750 (40 %) and 3850 (60 %).
+
         assert_eq!(initial.level, Some(Level::Percent(55)));
     }
 
@@ -1844,7 +1682,6 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
             }
         );
 
-        // An activity grant reads the battery once, like a refresh.
         let a = e.on_grant(&grant(6, &headset_key(), Trigger::Activity), 100);
         assert_eq!(sent(&a), vec![l(&[0x11, 0xFF, 0x08, 0x0B])]);
         let a = input(
@@ -1869,7 +1706,6 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         let a = input(&mut e, SHORT_C, &s(&[0x10, 2, 0x8F, 0x00, 0x1B, 0x09]), 2);
         assert!(a.is_empty(), "{a:?}");
 
-        // The other pings time out: skipped during discovery, nothing retried.
         let a = e.on_tick(1 + 4_000);
         assert!(a.is_empty(), "{a:?}");
         assert_eq!(e.next_deadline(), None);
@@ -1943,7 +1779,6 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
             }]
         );
 
-        // Register notifications of a known HID++ 1.0 device.
         let a = input(&mut e, SHORT_C, &s(&[0x10, 1, 0x0D, 60, 0x00, 0x40]), 4);
         let [Action::Update(u)] = a.as_slice() else {
             panic!("{a:?}");
@@ -1986,7 +1821,6 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
             10,
         );
 
-        // No Update: the level stays what it was, only presence changes.
         assert_eq!(a, vec![Action::Asleep(headset_key())]);
     }
 
@@ -2009,8 +1843,6 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         assert_eq!(
             a,
             vec![Action::Update(DeviceUpdate {
-                // PRO X charging curve, ascending 3.971 V -> 14.70 %, below the level the
-                // discovery read before the charge (3828 mV discharging, 68 %): that level stays.
                 level: Some(Level::Percent(68)),
                 millivolts: Some(3971),
                 charge: Some(Charge::Charging),
@@ -2036,11 +1868,11 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
             [Action::Update(u)] => u.level,
             _ => panic!("{a:?}"),
         };
-        // Peak 4258 mV (ascending 84 %), then the fall to 4232 mV: topping 94 %.
+
         assert_eq!(level(push(4258, 0x03)), Some(Level::Percent(84)));
         assert_eq!(level(push(4232, 0x03)), Some(Level::Percent(94)));
         assert_eq!(push(0, 0x00), vec![Action::Asleep(headset_key())]);
-        // Back on after being off: no peak known, so ascending again.
+
         assert_eq!(level(push(4232, 0x03)), Some(Level::Percent(81)));
         assert_eq!(level(push(4100, 0x07)), Some(Level::Percent(100)));
     }
@@ -2065,14 +1897,11 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
                 None => e.on_tick(4_100),
             };
             assert_eq!(a, vec![Action::Asleep(headset_key())], "{reply:02X?}");
-            // Charging when it answers again: a new charge on the ascending curve (82 %), not
-            // topping after the old 4258 mV peak (92 %).
+
             assert_eq!(push(&mut e, 4240), Some(Level::Percent(82)), "{reply:02X?}");
         }
     }
 
-    /// Headset dongle with every feature (owner trace 2026-11-23 shape), discovered up to
-    /// the 0x1F20 read at index 6, which is in flight (sent at t = 1).
     fn headset_off_until_read() -> HidppEngine {
         let name = b"PRO X Wireless Gaming Headset";
         let mut e = HidppEngine::new(&headset_group(), &catalog());
@@ -2116,9 +1945,7 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         e
     }
 
-    /// The headset registered asleep, then switched on.
     fn check_off_headset_registered_then_updated(e: &mut HidppEngine, registered: &[Action]) {
-        // Unit id FFFFFFFF is a placeholder: the key falls back to pid and index.
         let key = headset_key();
         assert_eq!(
             registered,
@@ -2186,13 +2013,10 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         }
     }
 
-    /// The direct headset's ping.
     fn headset_ping() -> Vec<u8> {
         l(&[0x11, 0xFF, 0x00, 0x1B, 0x00, 0x00, 0x5A])
     }
 
-    /// A freshly plugged PRO X dongle (owner capture 2026-11-24): it answered the arrival
-    /// ping at t = 1, but the 0x0005 lookup sent then stays unanswered until 4 001.
     fn headset_stalled() -> HidppEngine {
         let mut e = HidppEngine::new(&headset_group(), &catalog());
         let gk = e.group_key();
@@ -2207,7 +2031,7 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
     #[test]
     fn direct_discovery_timeout_retries_after_2_s() {
         let mut e = headset_stalled();
-        // Another client's ping and getFeature replies and a battery broadcast answer nothing.
+
         for f in [
             l(&[0x11, 0xFF, 0x00, 0x1F, 0x04, 0x02, 0xD9]),
             l(&[0x11, 0xFF, 0x00, 0x0F]),
@@ -2231,14 +2055,14 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
 
         let gk = e.group_key();
         let a = e.on_grant(&grant_at(6, &gk, Trigger::Rediscovery, 6_002), 6_002);
-        // The lookup was given up: the next software id.
+
         assert_eq!(sent(&a), vec![sw(headset_ping(), 0x0C)]);
     }
 
     #[test]
     fn timeout_skips_an_id_another_program_uses() {
         let mut e = headset_stalled();
-        // Another program's ping reply carries 0xC, an id of ours never sent here.
+
         let other = l(&[0x11, 0xFF, 0x00, 0x1C, 0x04, 0x02, 0x00]);
         assert!(input(&mut e, LONG_C, &other, 2).is_empty());
         e.on_tick(4_001);
@@ -2246,7 +2070,7 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         let gk = e.group_key();
         let a = e.on_grant(&grant_at(6, &gk, Trigger::Rediscovery, 6_001), 6_001);
         assert_eq!(sent(&a), vec![sw(headset_ping(), 0x0D)]);
-        // Its replies keep answering nothing of ours.
+
         assert!(input(&mut e, LONG_C, &other, 6_002).is_empty());
         assert!(e.in_flight.contains_key(&DIRECT));
     }
@@ -2254,9 +2078,9 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
     #[test]
     fn an_id_taken_after_it_was_picked_is_not_sent() {
         let mut e = headset_stalled();
-        // The lookup is given up: 0xC is next.
+
         e.on_tick(4_001);
-        // Another program's reply with 0xC comes before our next request.
+
         let other = l(&[0x11, 0xFF, 0x00, 0x1C, 0x04, 0x02, 0x00]);
         assert!(input(&mut e, LONG_C, &other, 5_000).is_empty());
         e.on_tick(6_001);
@@ -2268,21 +2092,21 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
     #[test]
     fn a_retry_never_takes_the_id_just_given_up() {
         let mut e = headset_stalled();
-        // Another program uses 0xD and 0xE here.
+
         for f in [
             l(&[0x11, 0xFF, 0x00, 0x1D, 0x04, 0x02, 0x00]),
             l(&[0x11, 0xFF, 0x00, 0x1E, 0x04, 0x02, 0x00]),
         ] {
             assert!(input(&mut e, LONG_C, &f, 2).is_empty());
         }
-        // The 0xB lookup is given up: 0xC is next. Then 0xC turns out taken too.
+
         e.on_tick(4_001);
         let other = l(&[0x11, 0xFF, 0x00, 0x1C, 0x04, 0x02, 0x00]);
         assert!(input(&mut e, LONG_C, &other, 5_000).is_empty());
         e.on_tick(6_001);
         let gk = e.group_key();
         let a = e.on_grant(&grant_at(6, &gk, Trigger::Rediscovery, 6_001), 6_001);
-        // Nothing is free but the given-up 0xB, whose late reply may still come: keep 0xC.
+
         assert_eq!(sent(&a), vec![sw(headset_ping(), 0x0C)]);
     }
 
@@ -2298,7 +2122,7 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         assert!(e.sent(DIRECT, 0x0C));
         e.on_write_not_sent(LONG_C, &ping);
         assert!(!e.sent(DIRECT, 0x0C), "0xC never went out");
-        // 0xB did go out (the first ping and lookup): another refusal does not unsend it.
+
         e.on_write_not_sent(LONG_C, &headset_ping());
         assert!(e.sent(DIRECT, SW_ID));
     }
@@ -2306,33 +2130,33 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
     #[test]
     fn an_unsent_request_neither_answers_nor_gives_up_its_id() {
         let mut e = headset_stalled();
-        // Another program uses 0xD and 0xE here.
+
         for f in [
             l(&[0x11, 0xFF, 0x00, 0x1D, 0x04, 0x02, 0x00]),
             l(&[0x11, 0xFF, 0x00, 0x1E, 0x04, 0x02, 0x00]),
         ] {
             assert!(input(&mut e, LONG_C, &f, 2).is_empty());
         }
-        // The 0xB lookup is given up (its late reply may still come): 0xC is next.
+
         e.on_tick(4_001);
         e.on_tick(6_001);
         let gk = e.group_key();
         let a = e.on_grant(&grant_at(6, &gk, Trigger::Rediscovery, 6_001), 6_001);
         let ping = sw(headset_ping(), 0x0C);
         assert_eq!(sent(&a), vec![ping.clone()]);
-        // The 0xC ping never goes out.
+
         e.on_write_not_sent(LONG_C, &ping);
-        // A reply with its id answers nothing.
+
         let reply = l(&[0x11, 0xFF, 0x00, 0x1C, 0x04, 0x02, 0x5A]);
         assert!(input(&mut e, LONG_C, &reply, 6_002).is_empty());
         assert!(e.in_flight.contains_key(&DIRECT));
-        // It times out, discovery is retried, and the late 0xB reply turns up meanwhile.
+
         e.on_tick(6_001 + 4_000);
         let late = l(&[0x11, 0xFF, 0x00, 0x0B, 0x05]);
         assert!(input(&mut e, LONG_C, &late, 15_000).is_empty());
         e.on_tick(20_001);
         let a = e.on_grant(&grant_at(7, &gk, Trigger::Rediscovery, 20_001), 20_001);
-        // Still 0xC: 0xB stays the given-up id, whatever happened to the unsent ping.
+
         assert_eq!(sent(&a), vec![ping]);
     }
 
@@ -2361,7 +2185,7 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         let mut e = headset_stalled();
         let gk = e.group_key();
         let mut now = 4_001;
-        // Each request given up moves the software id on, wrapping back to 0xB.
+
         for ((id, delay), sw_id) in (6..).zip([2_000, 10_000, 60_000]).zip([0x0C, 0x0D, 0x0E]) {
             let retry_at = Some(now + delay);
             assert_eq!(e.on_tick(now), vec![Action::DiscoveryFailed { retry_at }]);
@@ -2369,7 +2193,7 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
             assert_eq!(e.on_tick(now), vec![Action::Rediscover]);
             let a = e.on_grant(&grant_at(id, &gk, Trigger::Rediscovery, now), now);
             assert_eq!(sent(&a), vec![sw(headset_ping(), sw_id)]);
-            // The ping goes unanswered.
+
             now += Ms::from(DEVICE_TIMEOUT_MS);
         }
         assert_eq!(
@@ -2379,7 +2203,6 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         assert_eq!(e.next_deadline(), None);
         assert!(e.on_tick(now + 1_000_000).is_empty());
 
-        // A resume or refresh hands the group an arrival grant again: retries start over.
         let a = e.on_grant(&grant_at(9, &gk, Trigger::Arrival, now), now);
         assert_eq!(sent(&a), vec![headset_ping()]);
         now += Ms::from(DEVICE_TIMEOUT_MS);
@@ -2397,7 +2220,7 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         let gk = e.group_key();
         let a = e.on_grant(&grant(5, &gk, Trigger::Arrival), 0);
         assert_eq!(sent(&a), vec![headset_ping()]);
-        // Every lookup answers "absent", 0x1F20 included: nothing to show.
+
         let mut script = headset_script();
         script.truncate(6);
         run(&mut e, &script, 1);
@@ -2405,7 +2228,6 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         assert!(a.is_empty(), "{a:?}");
         assert_eq!(e.next_deadline(), None);
 
-        // A resume's or refresh's arrival grant does not walk it again.
         let a = e.on_grant(&grant(6, &gk, Trigger::Arrival), 3);
         assert!(a.is_empty(), "{a:?}");
         assert_eq!(e.next_deadline(), None);
@@ -2414,7 +2236,7 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
     #[test]
     fn unreachable_error_ends_direct_discovery_with_a_retry() {
         let mut e = headset_stalled();
-        // HID++ 1.0 error 0x08 (unknown device) to the 0x0005 lookup.
+
         let a = input(&mut e, LONG_C, &s(&[0x10, 0xFF, 0x8F, 0x00, 0x0B, 0x08]), 2);
         assert_eq!(
             a,
@@ -2497,7 +2319,6 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         );
         assert_eq!(a, vec![Action::Connected(mouse_key())]);
 
-        // Unknown index: a new pairing (or a device asleep at startup).
         let a = input(
             &mut e,
             SHORT_C,
@@ -2582,7 +2403,6 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
 
     #[test]
     fn read_timeout_marks_known_device_asleep() {
-        // A direct device: silence means it is gone.
         let mut e = headset_engine();
         let a = e.on_grant(&grant(2, &headset_key(), Trigger::RefreshNow), 100);
         assert_eq!(sent(&a), vec![l(&[0x11, 0xFF, 0x08, 0x0B])]);
@@ -2595,13 +2415,11 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
 
     #[test]
     fn receiver_read_timeout_retries_once_and_keeps_presence() {
-        // A Connected grant (discovery budget, 10 s) outlives a 4 s timeout: the retry is real.
         let mut e = mouse_engine();
         let read = s(&[0x10, 1, 6, 0x1B]);
         let a = e.on_grant(&grant(2, &mouse_key(), Trigger::Connected), 100);
         assert_eq!(sent(&a), vec![read.clone()]);
 
-        // A receiver reports a sleeping device with an error: silence is a lost reply.
         let a = e.on_tick(4_100);
         assert_eq!(
             a,
@@ -2609,7 +2427,7 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
                 grant: GrantId(2),
                 collection: SHORT_C,
                 kind: ReportKind::Output,
-                // The first read was given up: a late reply to it is not the retry's.
+
                 bytes: sw(read, 0x0C),
                 deadline: None,
             }]
@@ -2623,7 +2441,6 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
 
     #[test]
     fn receiver_read_timeout_under_short_read_grant_is_not_retried() {
-        // Resume/RefreshNow grants last Policy::read_ms (3 s): expired when a 4 s read times out.
         let mut e = mouse_engine();
         let refresh = Grant {
             expires_ms: 100 + 3_000,
@@ -2654,8 +2471,6 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
 
     #[test]
     fn slow_receiver_slot_ping_continues_discovery() {
-        // Owner trace 2026-11-23: an idle, linked Superlight answered the slot-1 ping
-        // after 443, 937 and 1 288 ms.
         let mut e = receiver_pinging();
         for i in 2..=6 {
             input(&mut e, SHORT_C, &s(&[0x10, i, 0x8F, 0x00, 0x1B, 0x08]), 2);
@@ -2689,7 +2504,7 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
 
         assert!(e.on_tick(4_001).is_empty());
         assert_eq!(e.next_deadline(), None);
-        // A reply after the timeout is a sign of life: rediscover through a Connected grant.
+
         let a = input(
             &mut e,
             LONG_C,
@@ -2707,12 +2522,10 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         assert_eq!(sent(&a), vec![s(&[0x10, 0xFF, 0x81, 0x00])]);
         assert_eq!(e.next_deadline(), Some(1_000));
 
-        // No answer from the receiver: still ask it to report its slots.
         let a = e.on_tick(1_000);
         assert_eq!(sent(&a), vec![notify_devices()]);
         assert_eq!(e.next_deadline(), Some(2_000));
 
-        // No answer again: fall back to pinging every slot, at the device timeout.
         let a = e.on_tick(2_000);
         assert_eq!(sent(&a).len(), 6, "{a:?}");
         assert_eq!(e.next_deadline(), Some(6_000));
@@ -2741,7 +2554,7 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
                 deadline: None,
             }]
         );
-        // The acknowledgement asks nothing more: the receiver now reports its slots.
+
         let a = input(&mut e, SHORT_C, &s(&[0x10, 0xFF, 0x80, 0x02]), 2);
         assert!(a.is_empty(), "{a:?}");
         assert_eq!(e.next_deadline(), None);
@@ -2759,7 +2572,7 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
             3,
         );
         assert_eq!(a, vec![Action::Connected(gk.clone())]);
-        // Paired, link not established: nothing to do until it links.
+
         let a = input(
             &mut e,
             SHORT_C,
@@ -2801,7 +2614,7 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
             );
             assert_eq!(sent(&a), pings, "{code:#04x}");
         }
-        // Timeout: same fallback.
+
         let mut e = HidppEngine::new(&receiver_group(), &catalog());
         let gk = e.group_key();
         e.on_grant(&grant(1, &gk, Trigger::Arrival), 0);
@@ -2830,12 +2643,11 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
             sent(&e.on_grant(&grant(2, &gk, Trigger::Connected), 10)),
             vec![ping.clone()]
         );
-        // Another program uses 0xC with slot 2: only slot 2 avoids it.
+
         let other = l(&[0x11, 2, 0x00, 0x1C, 0x04, 0x02, 0x00]);
         assert!(input(&mut e, LONG_C, &other, 11).is_empty());
         e.on_tick(10 + 4_000);
 
-        // Slot 1's late reply; its next ping moves on to 0xC all the same.
         let late = l(&[0x11, 1, 0x00, 0x1B, 0x04, 0x02, 0x5A]);
         let a = input(&mut e, LONG_C, &late, 4_100);
         assert_eq!(a, vec![Action::Connected(gk.clone())]);
@@ -2847,7 +2659,6 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
 
     #[test]
     fn a_slot_keeps_its_own_software_ids() {
-        // The receiver's slot report times out: its own id moves on, the slots' do not.
         let mut e = HidppEngine::new(&receiver_group(), &catalog());
         let gk = e.group_key();
         e.on_grant(&grant(1, &gk, Trigger::Arrival), 0);
@@ -2861,8 +2672,7 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         let pings = sent(&e.on_tick(1_001));
         assert_eq!(pings.len(), 6);
         assert!(pings.iter().all(|p| p[3] == 0x1B), "{pings:02X?}");
-        // Slots 5 and 6 are empty; 1 to 4 stay silent: four pings given up, as many as
-        // there are ids, so one shared id would be back at slot 1's given-up one.
+
         for slot in [5, 6] {
             input(
                 &mut e,
@@ -2873,13 +2683,12 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         }
         e.on_tick(1_001 + 4_000);
 
-        // Slot 1's late reply is a link-up; its next ping carries 0xC, after its own 0xB.
         let late = l(&[0x11, 1, 0x00, 0x1B, 0x04, 0x02, 0x5A]);
         let a = input(&mut e, LONG_C, &late, 5_100);
         assert_eq!(a, vec![Action::Connected(gk.clone())]);
         let a = e.on_grant(&grant(2, &gk, Trigger::Connected), 5_101);
         assert_eq!(sent(&a), vec![s(&[0x10, 1, 0x00, 0x1C, 0x00, 0x00, 0x5A])]);
-        // Another copy of the late reply does not answer it.
+
         input(&mut e, LONG_C, &late, 5_102);
         assert!(e.in_flight.contains_key(&1));
     }
@@ -2898,14 +2707,12 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         assert_eq!(sent(&a), vec![s(&[0x10, 1, 0x00, 0x1B, 0x00, 0x00, 0x5A])]);
         assert!(e.on_tick(10 + 4_000).is_empty(), "ping dropped quietly");
 
-        // The mouse answers 4.5 s after the ping.
         let late = l(&[0x11, 1, 0x00, 0x1B, 0x04, 0x02, 0x5A]);
         let a = input(&mut e, LONG_C, &late, 10 + 4_500);
         assert_eq!(a, vec![Action::Connected(gk.clone())]);
-        // Already pending: a second late frame asks nothing more.
+
         assert!(input(&mut e, LONG_C, &late, 10 + 4_501).is_empty());
 
-        // The ping was given up: rediscovery uses the next software id.
         let a = e.on_grant(&grant(3, &gk, Trigger::Connected), 10 + 4_502);
         assert_eq!(sent(&a), vec![s(&[0x10, 1, 0x00, 0x1C, 0x00, 0x00, 0x5A])]);
         run(&mut e, &script_sw(mouse_script(), 0x0C), 10 + 4_503);
@@ -2920,7 +2727,6 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
             "{a:?}"
         );
 
-        // Registered: further late frames from the slot are ignored.
         assert!(input(&mut e, LONG_C, &late, 10 + 4_505).is_empty());
     }
 
@@ -2942,7 +2748,6 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         );
         e.on_tick(10 + 4_000);
 
-        // First late reply: one rediscovery.
         let a = input(&mut e, LONG_C, &late, 4_100);
         assert_eq!(a, vec![Action::Connected(gk.clone())]);
         assert_eq!(
@@ -2951,11 +2756,9 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         );
         e.on_tick(4_101 + 4_000);
 
-        // Its 0xC ping timed out too: a second late reply asks nothing more.
         let a = input(&mut e, LONG_C, &sw(late.clone(), 0x0C), 8_200);
         assert!(a.is_empty(), "{a:?}");
 
-        // A real 0x41 for the slot re-arms it.
         let a = input(
             &mut e,
             SHORT_C,
@@ -2978,8 +2781,7 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         let gk = e.group_key();
         let link = [0x10, 0x01, 0x41, 0x04, 0x00, 0x93, 0x40];
         let ping = s(&[0x10, 1, 0x00, 0x1B, 0x00, 0x00, 0x5A]);
-        // Slot 1 is pinged with 0xB, the ping is given up; its link comes up again and
-        // the 0xC ping is given up too.
+
         input(&mut e, SHORT_C, &link, 3);
         assert_eq!(
             sent(&e.on_grant(&grant(2, &gk, Trigger::Connected), 10)),
@@ -2995,7 +2797,7 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
             vec![sw(ping, 0x0C)]
         );
         e.on_tick(4_012 + 4_000);
-        // Only the first ping's reply comes, late: the slot is rediscovered.
+
         let late = l(&[0x11, 1, 0x00, 0x1B, 0x04, 0x02, 0x5A]);
         let a = input(&mut e, LONG_C, &late, 8_100);
         assert_eq!(a, vec![Action::Connected(gk)]);
@@ -3012,7 +2814,7 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
             3,
         );
         e.on_grant(&grant(2, &gk, Trigger::Connected), 10);
-        // The ping is answered; the 0x0005 lookup that follows is not, and is given up.
+
         let a = input(
             &mut e,
             LONG_C,
@@ -3021,9 +2823,7 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         );
         assert_eq!(sent(&a), vec![s(&[0x10, 1, 0x00, 0x0B, 0x00, 0x05])]);
         e.on_tick(11 + 4_000);
-        // A reply to another function, with another id or at another feature index is not
-        // the lookup's; an error answer to it (HID++ 1.0 unknown device, HID++ 2.0 error)
-        // says the device cannot be reached.
+
         for frame in [
             l(&[0x11, 1, 0x00, 0x1B, 0x04, 0x02, 0x00]),
             l(&[0x11, 1, 0x00, 0x0C, 0x03]),
@@ -3034,7 +2834,7 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
             let a = input(&mut e, LONG_C, &frame, 4_100);
             assert!(a.is_empty(), "{frame:02X?}: {a:?}");
         }
-        // The lookup's own reply, late: the slot is rediscovered.
+
         let a = input(&mut e, LONG_C, &l(&[0x11, 1, 0x00, 0x0B, 0x03]), 4_101);
         assert_eq!(a, vec![Action::Connected(gk)]);
     }
@@ -3049,11 +2849,10 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
             &[0x10, 0x01, 0x41, 0x04, 0x00, 0x93, 0x40],
             3,
         );
-        // Slot 1 is pinged with 0xB and the ping is given up.
+
         e.on_grant(&grant(2, &gk, Trigger::Connected), 10);
         e.on_tick(10 + 4_000);
-        // A feature reply with 0xB that is no ping reply, a ping reply without our mark and
-        // one with 0xC, never sent as a ping: none is the ping's late reply.
+
         for frame in [
             l(&[0x11, 1, 0x05, 0x1B, 0x2A]),
             l(&[0x11, 1, 0x00, 0x1B, 0x04, 0x02, 0x00]),
@@ -3062,7 +2861,7 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
             let a = input(&mut e, LONG_C, &frame, 4_100);
             assert!(a.is_empty(), "{frame:02X?}: {a:?}");
         }
-        // The ping's own reply is.
+
         let late = l(&[0x11, 1, 0x00, 0x1B, 0x04, 0x02, 0x5A]);
         let a = input(&mut e, LONG_C, &late, 4_101);
         assert_eq!(a, vec![Action::Connected(gk)]);
@@ -3071,9 +2870,7 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
     #[test]
     fn late_frames_without_our_software_id_are_not_link_ups() {
         let mut e = receiver_notified();
-        // Battery broadcast (software id 0), a reply to another program (0xF, as the
-        // other HID++ client on the PRO X dongle, owner capture 2026-11-24) and one with
-        // an id of ours that never went to the slot.
+
         for frame in [
             l(&[0x11, 1, 6, 0x00, 40, 4, 0, 0]),
             l(&[0x11, 1, 0x00, 0x1F, 0x04, 0x02, 0x5A]),
@@ -3168,14 +2965,13 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
 
     #[test]
     fn unknown_device_error_on_read_marks_asleep() {
-        // Hardware: an idle Superlight behind a LIGHTSPEED receiver answers 0x08.
         let mut e = mouse_engine();
         e.on_grant(&grant(2, &mouse_key(), Trigger::RefreshNow), 100);
 
         let a = input(&mut e, SHORT_C, &s(&[0x10, 1, 0x8F, 6, 0x1B, 0x08]), 110);
 
         assert_eq!(a, vec![Action::Asleep(mouse_key())]);
-        // Still known: link-up is a Connected on the device, not a rediscovery.
+
         let a = input(
             &mut e,
             SHORT_C,
@@ -3203,7 +2999,6 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
         assert_eq!(a, vec![Action::Connected(key)]);
     }
 
-    /// Receiver with a HID++ 1.0 device (register 0x0D) on index 1 and no conversation left.
     fn hidpp10_engine() -> HidppEngine {
         let mut e = receiver_pinging();
         for i in 2..=6 {
@@ -3230,14 +3025,13 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
     fn hidpp10_register_requests_record_and_rotate_no_id() {
         let mut e = hidpp10_engine();
         let key = DeviceKey("logi:C547:1".into());
-        // Only the discovery ping (a feature request) went out with an id.
+
         assert_eq!(e.sent_ids.get(&1), Some(&(1 << SW_ID)));
-        // Say an earlier feature request to the slot was given up: 0xC is its next id.
+
         e.sw_ids.insert(1, 0x0C);
         let a = e.on_grant(&grant(3, &key, Trigger::Connected), 100);
         assert_eq!(sent(&a), vec![s(&[0x10, 1, 0x81, 0x00])]);
-        // The register read carries no id: 0xC never went out. It times out and is
-        // retried: still no id of its own, and the slot's next id stays 0xC.
+
         e.on_tick(4_100);
         assert_eq!(e.sent_ids.get(&1), Some(&(1 << SW_ID)));
         assert_eq!(e.sw_id(1), 0x0C);
@@ -3246,10 +3040,10 @@ quirks = { voltage_curve = "pro-x-wireless-ghub" }
     #[test]
     fn hidpp10_notifications_mark_no_id_foreign() {
         let mut e = hidpp10_engine();
-        // 0x0D battery notification at 60 % (0x3C): byte 3 is the percent, not an id.
+
         let a = input(&mut e, SHORT_C, &s(&[0x10, 1, 0x0D, 0x3C, 0x00, 0x00]), 5);
         assert!(matches!(a.as_slice(), [Action::Update(_)]), "{a:?}");
-        // A link notification for another slot: byte 3 is the protocol, not an id.
+
         input(
             &mut e,
             SHORT_C,

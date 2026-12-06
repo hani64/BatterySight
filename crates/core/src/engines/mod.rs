@@ -1,5 +1,3 @@
-//! Built-in protocol engines.
-
 pub mod hidpp;
 mod hyperx;
 pub mod rapoo;
@@ -19,8 +17,6 @@ use steelseries::SteelseriesEngine;
 
 pub(crate) use sonix::OPERATION_BUDGET as SONIX_OPERATION_BUDGET;
 
-/// A resolved protocol and its collection roles. An open failure never reselects an entry
-/// or promotes another collection to the command role.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selection {
     group: GroupId,
@@ -84,12 +80,10 @@ impl Selection {
         }
     }
 
-    /// The selected entry's stable index within the hub's immutable catalog, if direct.
     pub fn direct(&self) -> Option<usize> {
         self.direct
     }
 
-    /// The report ID used to frame commands, if this selection sends any.
     pub fn command_report_id(&self) -> Option<u8> {
         match self.roles {
             Roles::Hidpp { report_id, .. }
@@ -205,12 +199,10 @@ impl Selection {
     }
 }
 
-/// Whether a catalog admits the group with the product metadata already on its collections.
 pub fn wants(group: &HidGroup, catalog: &Catalog) -> bool {
     select(group, catalog).is_some()
 }
 
-/// Whether the selected engine receives input from this collection of the group.
 pub fn reads(group: &HidGroup, collection: &Collection, catalog: &Catalog) -> bool {
     group.collections.contains(collection)
         && select(group, catalog).is_some_and(|matched| matched.reads(collection.id))
@@ -223,8 +215,6 @@ pub(crate) fn select(group: &HidGroup, catalog: &Catalog) -> Option<Selection> {
     })
 }
 
-/// Resolve descriptors before asking for cached product metadata by collection index.
-/// The callback returns `None` if the name is unavailable, not a product mismatch.
 pub(crate) fn select_with(
     group: &HidGroup,
     catalog: &Catalog,
@@ -247,7 +237,7 @@ pub(crate) fn select_with(
                 }
             }
         }
-        // A catalogued USB ID must pass its own gates, not the broad family default.
+
         return selected;
     }
 
@@ -270,7 +260,7 @@ fn usb_ids(group: &HidGroup) -> Option<(u16, u16)> {
 
 enum Match<T> {
     Absent,
-    /// A plausible entry whose identity or explicit collection role is not unique.
+
     Denied,
     Unique(T),
 }
@@ -344,8 +334,6 @@ fn match_roles(
     };
     let report = HidppEngine::command_report;
     let rx = |c: &Collection| {
-        // Explicit receive roles may be on an input-only interface. The ungated Logitech
-        // family keeps its original collection recognition for both widths.
         let compatible = if receive.is_some() {
             HidppEngine::receives(c)
         } else {
@@ -354,7 +342,7 @@ fn match_roles(
         compatible && eligible(c, receive)
     };
     let tx = |c: &Collection| report(c).filter(|_| eligible(c, send));
-    // If either role is missing by descriptor alone, no product lookup can admit the group.
+
     if !group.collections.iter().any(rx) || !group.collections.iter().any(|c| tx(c).is_some()) {
         return Match::Absent;
     }
@@ -375,8 +363,6 @@ fn match_roles(
         return Match::Absent;
     }
 
-    // The HID++ short report wins over any number of long reports, but ties at the
-    // preferred width are denied. A selector can restrict the candidates, not the rule.
     let mut command = None;
     let mut tied = false;
     for (index, c) in group.collections.iter().enumerate() {
@@ -412,8 +398,6 @@ fn match_roles(
     })
 }
 
-/// Whether two devices present at once can be registered under the same `key`: a key an
-/// engine builds without a serial or unit id. The hub tells such devices apart.
 pub fn shared_key(key: &DeviceKey) -> bool {
     HidppEngine::is_fallback_key(key)
         || RapooEngine::is_fallback_key(key)
@@ -591,8 +575,7 @@ source = "Linux hid-logitech-hidpp"
                 set_id: None,
             }]
         );
-        // Only the receive interface opened; it could send under the family default,
-        // but the command role selected during admission must not silently switch.
+
         g.collections.pop();
         assert!(
             hub.handle(HubInput::MatchedGroupArrived(g, selection), 0)

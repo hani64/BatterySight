@@ -1,8 +1,3 @@
-//! Sans-IO orchestrator: owns the engines, the device state and the scheduler.
-//!
-//! The platform runtime feeds [`HubInput`]s with the current time and executes
-//! the returned [`HubOutput`]s; nothing here performs I/O or reads a clock.
-
 use std::collections::{BTreeMap, HashMap};
 
 use crate::catalog::{Catalog, CollectionSelector, EngineKind};
@@ -16,13 +11,12 @@ use crate::model::{
 use crate::scheduler::{Capabilities, Grant, GrantId, Policy, Scheduler, Trigger};
 use crate::time::Ms;
 
-/// How long a removed device keeps its last values before it disappears.
 pub const REMOVAL_GRACE_MS: Ms = 60_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HubInput {
     GroupArrived(HidGroup),
-    /// Runtime arrival after opening the collections selected before any device I/O.
+
     MatchedGroupArrived(HidGroup, Selection),
     GroupRemoved(GroupId),
     System(SystemObservation),
@@ -36,16 +30,16 @@ pub enum HubInput {
         collection: CollectionId,
         id: FeatureSetId,
     },
-    /// The transport could not start `bytes`, an admitted write on `collection`.
+
     WriteNotSent {
         collection: CollectionId,
         bytes: Vec<u8>,
     },
     Resume,
     RefreshNow,
-    /// Audible activity on the physical device, not evidence that it is awake.
+
     Activity(DeviceKey),
-    /// The user's gaps between activity reads, by device key; replaces all earlier ones.
+
     SetIntervals(HashMap<DeviceKey, Ms>),
     Tick,
 }
@@ -56,21 +50,20 @@ pub enum HubOutput {
         collection: CollectionId,
         kind: ReportKind,
         bytes: Vec<u8>,
-        /// For feature operations, the transaction deadline capped by its grant expiry.
+
         deadline: Option<Ms>,
-        /// A successful SET completion must return this ID to the issuing engine.
+
         set_id: Option<FeatureSetId>,
     },
-    /// A request was denied without exposing its payload or the device identity.
+
     WriteRefused {
         kind: ReportKind,
         collection: CollectionId,
         reason: WriteRefusal,
     },
-    /// The snapshot changed during this call.
+
     StateChanged,
-    /// The discovery of the group with key `group` registered no device; it is retried at
-    /// `retry_at`, or not at all until the next arrival, resume or refresh (`None`).
+
     DiscoveryFailed {
         group: DeviceKey,
         retry_at: Option<Ms>,
@@ -95,10 +88,6 @@ struct SendRequest<'a> {
 
 type EngineFactory = Box<dyn Fn(&HidGroup, &Catalog) -> Option<Box<dyn Engine>>>;
 
-/// A group key gets its arrival conversation, `Rediscovery` grants while its engine
-/// registered no device, an arrival again on resume or refresh in that case (never for a
-/// catalog `query_wakes` device), and the `Connected` grants its engine asks for (e.g. to
-/// discover a newly paired device).
 const GROUP_CAPS: Capabilities = Capabilities {
     pushes_battery: false,
     query_wakes: false,
@@ -108,8 +97,6 @@ const GROUP_CAPS: Capabilities = Capabilities {
     min_query_gap_ms: 0,
 };
 
-/// How deep grant deliveries may nest within one `handle` call (an engine
-/// reporting `Connected` from inside `on_grant`); deeper requests are dropped.
 const MAX_NESTED_GRANTS: usize = 4;
 
 struct Route {
@@ -120,20 +107,18 @@ struct Route {
     feature_len: u16,
 }
 
-/// One arrived group and its engine.
 struct Slot {
     engine: Box<dyn Engine>,
     key: DeviceKey,
-    /// Vendor ID for wireless PID and family lookups, never a receiver's USB PID.
+
     vid: Option<u16>,
     kind: EngineKind,
-    /// Direct entry chosen during admission, not a second VID/PID search.
+
     direct: Option<usize>,
-    /// HID product string, the name of a device whose engine gives none.
+
     product: String,
     collections: Vec<CollectionId>,
-    /// Hub keys of devices this engine registered under a shared key another live group
-    /// already held (see [`Hub::claim`]), by the engine's own key, which it keeps using.
+
     aliases: BTreeMap<DeviceKey, DeviceKey>,
 }
 
@@ -146,12 +131,11 @@ impl Slot {
     }
 }
 
-/// The fields of an [`Action::Register`].
 struct Registration {
     key: DeviceKey,
     caps: Capabilities,
     initial: DeviceUpdate,
-    /// Wireless product id of a device behind a receiver, if the receiver reported one.
+
     wpid: Option<u16>,
 }
 
@@ -170,16 +154,14 @@ fn apply_polling_caps(state: &mut DeviceState, caps: Capabilities) -> bool {
     changed
 }
 
-/// What one `handle` call produces.
 #[derive(Default)]
 struct Pass {
     out: Vec<HubOutput>,
     changed: bool,
-    /// Grant deliveries currently on the stack.
+
     depth: usize,
 }
 
-/// System devices have no scheduler registration, even during the removal grace.
 struct SystemDevice {
     state: DeviceState,
     expires_at: Option<Ms>,
@@ -191,13 +173,11 @@ pub struct Hub {
     scheduler: Scheduler,
     engines: BTreeMap<GroupId, Slot>,
     routes: HashMap<CollectionId, Route>,
-    /// Registered devices and every live group whose engine registered them;
-    /// the last one is the current owner. The same device can be served by
-    /// several groups at once (e.g. receiver and cable).
+
     owners: BTreeMap<DeviceKey, Vec<Registrant>>,
     states: BTreeMap<DeviceKey, DeviceState>,
     system: BTreeMap<DeviceKey, SystemDevice>,
-    /// Devices no engine owns any more, and when their entries expire.
+
     grace: BTreeMap<DeviceKey, Ms>,
 }
 
@@ -223,7 +203,6 @@ impl Hub {
         }
     }
 
-    /// Resolve the roles against this hub's catalog, using only cached OS names for product gates.
     pub fn select_group(
         &self,
         group: &HidGroup,
@@ -292,7 +271,6 @@ impl Hub {
         pass.out
     }
 
-    /// Every known device, ordered by key.
     pub fn snapshot(&self) -> Vec<DeviceState> {
         let mut hid = self.states.values().peekable();
         let mut system = self.system.values().map(|device| &device.state).peekable();
@@ -309,16 +287,12 @@ impl Hub {
         states
     }
 
-    /// Whether the system provider can still update a known entry without a fresh sample.
-    /// A grace entry is expired at its deadline, even if the next tick has not run yet.
     pub fn retains_system(&self, key: &DeviceKey, now: Ms) -> bool {
         self.system
             .get(key)
             .is_some_and(|device| device.expires_at.is_none_or(|at| now < at))
     }
 
-    /// When the next `Tick` is due: the earliest engine deadline, grace expiry or charging
-    /// device's read ([`Hub::charging_reads`]).
     pub fn next_deadline(&self) -> Option<Ms> {
         self.engines
             .values()
@@ -408,8 +382,6 @@ impl Hub {
         }
     }
 
-    /// Devices asked during use that are owned, online and charging, each with when the
-    /// scheduler could next grant an opted-in charging read.
     fn charging_reads(&self) -> impl Iterator<Item = (&DeviceKey, Ms)> {
         self.states.values().filter_map(|state| {
             self.charging_owner(state)?;
@@ -424,8 +396,6 @@ impl Hub {
         self.device_owner(&state.key)
     }
 
-    /// The registered devices `group`'s engine currently owns, ordered by key: those an
-    /// [`HubInput::Activity`] on the group's physical device would reach.
     pub fn keys_of(&self, group: GroupId) -> Vec<DeviceKey> {
         self.owners
             .iter()
@@ -434,14 +404,11 @@ impl Hub {
             .collect()
     }
 
-    /// When an [`HubInput::Activity`] for `key` may next be granted. Awake-only
-    /// devices never set an audio deadline, even while online.
     pub fn audio_ready_at(&self, key: &DeviceKey) -> Option<Ms> {
         self.scheduler.activity_ready_at(key)
     }
 
     fn arrive(&mut self, group: &HidGroup, prepared: Option<&Selection>, now: Ms, pass: &mut Pass) {
-        // The same id again means the old handles are gone.
         self.remove_group(group.id, now, pass);
         let resolved;
         let (engine, selection): (Box<dyn Engine>, Option<&Selection>) =
@@ -476,7 +443,6 @@ impl Hub {
         let direct = if let Some(selection) = selection {
             selection.direct()
         } else {
-            // Custom engines supply their own routes; a gated entry still requires selection.
             first.and_then(|c| {
                 let mut entries = self.catalog.direct_entries(c.vid, c.pid);
                 let (index, entry) = entries.next()?;
@@ -518,7 +484,6 @@ impl Hub {
         self.grant(group.id, &key, Trigger::Arrival, now, pass);
     }
 
-    /// Drops the engine; devices no other group serves go offline and enter the removal grace.
     fn remove_group(&mut self, id: GroupId, now: Ms, pass: &mut Pass) {
         let Some(slot) = self.engines.remove(&id) else {
             return;
@@ -528,7 +493,7 @@ impl Hub {
                 self.routes.remove(c);
             }
         }
-        // Group keys have no grace: a new arrival is a new conversation.
+
         self.scheduler.unregister(&slot.key);
         let served: Vec<DeviceKey> = self
             .owners
@@ -541,11 +506,6 @@ impl Hub {
         }
     }
 
-    /// `gid` no longer serves `key`. Ownership falls back to the latest
-    /// remaining registrant and its capabilities, without changing battery values
-    /// or read history. With none left, the device goes offline and is kept until
-    /// the grace expires; a reconnect within grace cannot bypass the min gap or get a
-    /// second arrival.
     fn drop_registrant(&mut self, key: &DeviceKey, gid: GroupId, now: Ms, pass: &mut Pass) {
         let Some(groups) = self.owners.get_mut(key) else {
             return;
@@ -587,7 +547,6 @@ impl Hub {
             .map(|(key, _)| key.clone())
             .collect();
         for key in charging {
-            // An earlier grant may have changed the charge, presence or owner.
             if let Some(gid) = self.states.get(&key).and_then(|s| self.charging_owner(s))
                 && let Some(grant) = self.scheduler.request_charging(&key, gid, now)
             {
@@ -612,8 +571,6 @@ impl Hub {
         pass.changed |= system_count != self.system.len();
     }
 
-    /// Requests one shot from each group that answers for itself, or from each
-    /// registered device. Other groups without a device repeat discovery.
     fn request_all(&mut self, trigger: Trigger, now: Ms, pass: &mut Pass) {
         let devices: Vec<(DeviceKey, GroupId)> = self
             .owners
@@ -624,7 +581,6 @@ impl Hub {
             })
             .collect();
         for (key, gid) in devices {
-            // An earlier grant's actions may have moved or released the device.
             if self.device_owner(&key) == Some(gid) {
                 self.grant(gid, &key, trigger, now, pass);
             }
@@ -653,8 +609,6 @@ impl Hub {
         }
     }
 
-    /// Whether `gid`'s group may be discovered again: it is live, its engine registers no
-    /// device, and its catalog entry does not say that a query wakes it.
     fn rediscoverable(&self, gid: GroupId) -> bool {
         let Some(slot) = self.engines.get(&gid) else {
             return false;
@@ -670,9 +624,7 @@ impl Hub {
                 .any(|groups| groups.iter().any(|r| r.group == gid))
     }
 
-    /// Requests a grant on `key` and, if the scheduler allows it, hands it to `gid`'s engine.
     fn grant(&mut self, gid: GroupId, key: &DeviceKey, trigger: Trigger, now: Ms, pass: &mut Pass) {
-        // An engine that asks again from inside `on_grant` must not recurse without end.
         if pass.depth > MAX_NESTED_GRANTS || self.owner(key) != Some(gid) {
             return;
         }
@@ -718,15 +670,12 @@ impl Hub {
         }
     }
 
-    /// The latest live HID registrant of `key`, if there is one.
     pub fn device_owner(&self, key: &DeviceKey) -> Option<GroupId> {
         self.owners
             .get(key)
             .and_then(|groups| groups.last().map(|owner| owner.group))
     }
 
-    /// Group whose engine receives grants on `key`: the registrant of a
-    /// device, or the engine a group key belongs to.
     fn owner(&self, key: &DeviceKey) -> Option<GroupId> {
         self.device_owner(key).or_else(|| {
             self.engines
@@ -736,7 +685,6 @@ impl Hub {
         })
     }
 
-    /// The hub key of the device `gid`'s engine calls `key`.
     fn hub_key(&self, gid: GroupId, key: DeviceKey) -> DeviceKey {
         self.engines
             .get(&gid)
@@ -745,14 +693,6 @@ impl Hub {
             .unwrap_or(key)
     }
 
-    /// The hub key `gid`'s engine registers `key` under. A key that may be shared
-    /// ([`engines::shared_key`]) held by another live group becomes the first `key#n`,
-    /// n ≥ 2, no other live group holds; any other key is kept as is, so one device served
-    /// by several groups stays one entry. Recomputed on every registration: a device that
-    /// got `#2` keeps it until it registers again. A device `gid` alone served under an
-    /// earlier hub key for `key` moves to the new key with its last values, replacing what
-    /// another device left there in grace; one shared with other groups loses `gid` as a
-    /// registrant instead.
     fn claim(&mut self, gid: GroupId, key: DeviceKey, now: Ms, pass: &mut Pass) -> DeviceKey {
         if !engines::shared_key(&key) {
             return key;
@@ -873,8 +813,6 @@ impl Hub {
         Ok(deadline)
     }
 
-    /// Carries out `actions` from `gid`'s engine. Actions on devices or
-    /// collections the engine does not own cannot reach the device.
     fn apply(
         &mut self,
         gid: GroupId,
@@ -945,7 +883,7 @@ impl Hub {
                         continue;
                     }
                     self.note_presence(&update.key, update.presence);
-                    // A fresh level (pushed or queried) is as good as an activity read.
+
                     if update.level.is_some() {
                         self.scheduler.note_read(&update.key, now);
                     }
@@ -990,7 +928,7 @@ impl Hub {
                     if self.owner(&key) != Some(gid) {
                         continue;
                     }
-                    // A connect is a sign of life even when the scheduler refuses the grant.
+
                     self.mark_online(&key, pass);
                     self.grant(gid, &key, Trigger::Connected, now, pass);
                 }
@@ -1002,7 +940,7 @@ impl Hub {
                     if self.device_owner(&key) != Some(gid) {
                         continue;
                     }
-                    // A valid signal proves presence even before a read is due.
+
                     self.mark_online(&key, pass);
                     self.grant(gid, &key, Trigger::Awake, now, pass);
                 }
@@ -1025,10 +963,6 @@ impl Hub {
         }
     }
 
-    /// Registers a device for `gid`'s engine. A key known from an earlier
-    /// registration (e.g. a reconnect within grace) keeps its entry, its last
-    /// values and its scheduler history. A catalog entry's name replaces the
-    /// name the device reports.
     fn register(&mut self, gid: GroupId, registration: Registration, now: Ms, pass: &mut Pass) {
         let Registration {
             key,
@@ -1046,23 +980,20 @@ impl Hub {
         let behind_receiver = initial.via == Some(Via::Receiver);
         let (verification, catalog_name) = self.identity(slot, behind_receiver, wpid);
         let product = slot.product.clone();
-        // A level-less re-registration (a link or heartbeat frame first) is not a new
-        // reading; HID++ keeps its pre-M3 behaviour.
+
         let preserve_level_less_sample = slot.kind != EngineKind::Hidpp
             && initial.level.is_none()
             && initial.millivolts.is_none();
 
         let groups = self.owners.entry(key.clone()).or_default();
         if groups.last().is_none_or(|owner| owner.group != gid) {
-            // A restored owner cannot resume a conversation issued before the handoff.
             self.scheduler.revoke_grants(&key);
         }
         groups.retain(|r| r.group != gid);
         groups.push(Registrant { group: gid, caps });
         self.grace.remove(&key);
         self.scheduler.register(key.clone(), caps);
-        // The discovery that registered the device read its battery: audio already playing
-        // waits the device's gap before asking again.
+
         self.scheduler.note_read(&key, now);
         self.note_presence(&key, initial.presence);
 
@@ -1072,7 +1003,7 @@ impl Hub {
             .or_insert_with(|| DeviceState {
                 key,
                 name: product,
-                // Engines are expected to fill these; the defaults only cover a sparse `initial`.
+
                 kind: DeviceKind::Other,
                 via: Via::Usb,
                 level: None,
@@ -1104,7 +1035,6 @@ impl Hub {
         pass.changed = true;
     }
 
-    /// Sign of life only: the last battery reading and its age do not change.
     fn mark_online(&mut self, key: &DeviceKey, pass: &mut Pass) {
         self.scheduler.mark_awake(key);
         if let Some(state) = self.states.get_mut(key)
@@ -1115,7 +1045,6 @@ impl Hub {
         }
     }
 
-    /// A reading is a sign of life unless it says the device is away.
     fn note_presence(&mut self, key: &DeviceKey, presence: Option<Presence>) {
         match presence {
             Some(Presence::Asleep | Presence::Offline) => self.scheduler.mark_asleep(key),
@@ -1123,9 +1052,6 @@ impl Hub {
         }
     }
 
-    /// HID++ receiver slots use their wireless PID. Dedicated devices, including
-    /// a dongle or base station, use the exact direct entry.
-    /// Both fall back to the selected engine's family status, if present.
     fn identity(
         &self,
         slot: &Slot,
@@ -1164,8 +1090,6 @@ mod tests {
     use crate::model::{DeviceKind, DeviceUpdate, Level, Presence, Source, Verification, Via};
     use crate::scheduler::{Capabilities, Grant, Trigger};
 
-    /// Stands for "the grant being delivered" in scripted `on_grant` sends;
-    /// the scheduler never issues id 0.
     const THIS_GRANT: GrantId = GrantId(0);
 
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1176,21 +1100,19 @@ mod tests {
         Tick(Ms),
     }
 
-    /// Script and call log of one [`FakeEngine`], shared with the test.
     #[derive(Default)]
     struct Script {
         on_grant: VecDeque<Vec<Action>>,
         on_report: VecDeque<Vec<Action>>,
         on_tick: VecDeque<Vec<Action>>,
         deadline: Option<Ms>,
-        /// Report `Connected(group key)` from every `on_grant`.
+
         connected_on_grant: bool,
         calls: Vec<Call>,
     }
 
     type Fake = Rc<RefCell<Script>>;
 
-    /// Records every call and replays the next scripted action list per call.
     struct FakeEngine {
         key: DeviceKey,
         out: CollectionId,
@@ -1353,7 +1275,6 @@ quirks = { query_wakes = true }
         DeviceKey(name.into())
     }
 
-    /// A hub whose factory builds a [`FakeEngine`] for each listed group id.
     fn hub_with(policy: Policy, fakes: &[(u32, &Fake)]) -> Hub {
         let map: HashMap<GroupId, Fake> = fakes
             .iter()
@@ -1379,7 +1300,6 @@ quirks = { query_wakes = true }
         CollectionId(group * 10)
     }
 
-    /// Group `id` with a single collection [`coll`]`(id)`.
     fn group(id: u32, vid: u16, pid: u16) -> HidGroup {
         HidGroup {
             id: GroupId(id),
@@ -1442,8 +1362,6 @@ quirks = { query_wakes = true }
         })
     }
 
-    /// A device that pushes its battery. Its gap would allow activity reads, so only the
-    /// pushing rule refuses them.
     fn pushing() -> Capabilities {
         Capabilities {
             pushes_battery: true,
@@ -1471,7 +1389,6 @@ quirks = { query_wakes = true }
         }
     }
 
-    /// `register(key, None)` arriving `via`, with wireless PID `wpid`.
     fn register_as(key: &DeviceKey, via: Via, wpid: Option<u16>) -> Action {
         let Action::Register {
             key,
@@ -1582,7 +1499,7 @@ quirks = { query_wakes = true }
             f.borrow().calls.last(),
             Some(&Call::NotSent(coll(1), vec![0xA5, 0x42]))
         );
-        // A collection no engine owns: nobody to tell.
+
         let before = f.borrow().calls.len();
         hub.handle(
             HubInput::WriteNotSent {
@@ -1606,7 +1523,7 @@ quirks = { query_wakes = true }
         let out = hub.handle(report(1), 5);
 
         assert!(sends(&out).is_empty(), "{out:?}");
-        // The report reached the engine, which then hears its write was refused.
+
         let calls = f.borrow().calls.clone();
         assert_eq!(
             calls[calls.len() - 2..],
@@ -1681,7 +1598,7 @@ quirks = { query_wakes = true }
                 refused(ReportKind::Output, coll(1), WriteRefusal::Grant),
             ]
         );
-        // The engine hears of every refusal, with the bytes it proposed.
+
         let calls = &f.borrow().calls;
         let told: Vec<_> = calls
             .iter()
@@ -1710,7 +1627,7 @@ quirks = { query_wakes = true }
             command.usage = 1;
             command.input_len = width;
             command.output_len = width;
-            command.feature_len = width; // Descriptor width alone must not admit features.
+            command.feature_len = width;
             let events = CollectionId(99);
             let event_collection = Collection {
                 id: events,
@@ -1734,7 +1651,7 @@ quirks = { query_wakes = true }
             let mut nonzero_pad = valid.clone();
             *nonzero_pad.last_mut().unwrap() = 1;
             let mut wrong_op = valid.clone();
-            wrong_op[1] = 0xB1; // Elite settings reset is never an allowed command.
+            wrong_op[1] = 0xB1;
             let output = ReportKind::Output;
             for (kind, collection, bytes, reason) in [
                 (output, events, &valid[..], WriteRefusal::Collection),
@@ -1768,7 +1685,7 @@ quirks = { query_wakes = true }
     fn feature_deadline_uses_the_request_not_an_earlier_timer_and_is_capped_by_grant() {
         for (requested, expected) in [(180, 180), (500, 200)] {
             let f = fake();
-            f.borrow_mut().deadline = Some(105); // The same engine also has an earlier timer.
+            f.borrow_mut().deadline = Some(105);
             let request = |deadline| Action::Send {
                 grant: THIS_GRANT,
                 collection: coll(1),
@@ -1975,9 +1892,9 @@ quirks = { query_wakes = true }
         for reply in [
             &[0x10, 1, 0x41, 0, 0, 0, 0][..],
             &[0x11, 1, 0, 0x1B, 2],
-            &[0x11, 1, 0, 0x0B, 5], // Name
-            &[0x11, 1, 0, 0x0B, 3], // Unit ID
-            &[0x11, 1, 0, 0x0B, 8], // Unified Battery
+            &[0x11, 1, 0, 0x0B, 5],
+            &[0x11, 1, 0, 0x0B, 3],
+            &[0x11, 1, 0, 0x0B, 8],
         ] {
             hidpp_reply(&mut hub, reply);
         }
@@ -1987,12 +1904,12 @@ quirks = { query_wakes = true }
             [hidpp_frame(&read)]
         );
         for frame in [
-            [0x11, 1, 9, 0x1B, 0, 0], // Unknown feature index
-            [0x11, 1, 3, 0x1B, 0, 0], // Known feature, forbidden function
-            [0x11, 2, 8, 0x1B, 0, 0], // Same index in another slot
-            [0x11, 1, 8, 0x1B, 1, 0], // Read with unapproved parameters
-            [0x11, 1, 0, 0x0B, 0, 1], // Root lookup for an unused feature
-            [0x11, 1, 5, 0x1B, 1, 0], // Name offset without the matching name read
+            [0x11, 1, 9, 0x1B, 0, 0],
+            [0x11, 1, 3, 0x1B, 0, 0],
+            [0x11, 2, 8, 0x1B, 0, 0],
+            [0x11, 1, 8, 0x1B, 1, 0],
+            [0x11, 1, 0, 0x0B, 0, 1],
+            [0x11, 1, 5, 0x1B, 1, 0],
         ] {
             let out = hidpp_try_send(&mut hub, &frame);
             assert!(sends(&out).is_empty(), "{frame:02X?}: {out:?}");
@@ -2040,7 +1957,7 @@ quirks = { query_wakes = true }
         );
         assert!(sends(&unbacked).is_empty(), "{unbacked:?}");
         for frame in [
-            set, // Read evidence is no longer current.
+            set,
             [0x11, 0xFF, 0x80, 2, 0x03, 0, 0],
             [0x11, 0xFF, 0x81, 0x09, 0, 0, 0],
             [0x11, 0xFF, 0x81, 0, 1, 0, 0],
@@ -2058,12 +1975,12 @@ quirks = { query_wakes = true }
         for reply in [
             &[0x10, 1, 0x41, 0, 0, 0, 0][..],
             &[0x11, 1, 0, 0x1B, 2],
-            &[0x11, 1, 0, 0x0B, 0x80], // A malformed Root reply for the name feature.
-            &[0x11, 1, 0, 0x0B, 0],    // No unit ID.
+            &[0x11, 1, 0, 0x0B, 0x80],
+            &[0x11, 1, 0, 0x0B, 0],
         ] {
             hidpp_reply(&mut hub, reply);
         }
-        let out = hidpp_reply(&mut hub, &[0x11, 1, 0, 0x0B, 8]); // Unified battery.
+        let out = hidpp_reply(&mut hub, &[0x11, 1, 0, 0x0B, 8]);
         assert_eq!(
             out,
             [HubOutput::WriteRefused {
@@ -2141,9 +2058,9 @@ quirks = { query_wakes = true }
         }
         for frame in [
             &[0x11, reply, 0, 0x1B, 2][..],
-            &[0x11, reply, 0, 0x0B, 0], // No name feature.
-            &[0x11, reply, 0, 0x0B, 3], // Unit ID at index 3.
-            &[0x11, reply, 0, 0x0B, 8], // Unified battery at index 8.
+            &[0x11, reply, 0, 0x0B, 0],
+            &[0x11, reply, 0, 0x0B, 3],
+            &[0x11, reply, 0, 0x0B, 8],
             &[0x11, reply, 3, 0x0B, 0, a, b, c, d],
             &[0x11, reply, 8, 0x1B, 34, 4, 0, 0],
         ] {
@@ -2166,7 +2083,7 @@ quirks = { query_wakes = true }
         );
 
         hub.handle(HubInput::GroupArrived(hidpp_group(2, false)), 1);
-        // Direct devices can answer an FF request with address 00.
+
         hidpp_discover_unified(&mut hub, 2, 0xFF, 0, unit);
         assert!(hub.keys_of(GroupId(1)).is_empty());
         assert_eq!(hub.keys_of(GroupId(2)), [key]);
@@ -2313,7 +2230,7 @@ quirks = { query_wakes = true }
                 (a.clone(), Trigger::Resume)
             ]
         );
-        // The group that registered nothing is discovered again, as on arrival.
+
         assert_eq!(
             grants(&idle),
             vec![
@@ -2356,7 +2273,6 @@ quirks = { query_wakes = true }
             ]
         );
 
-        // A refresh starts over: one arrival grant, then three rediscoveries again.
         hub.handle(HubInput::RefreshNow, 5);
         for _ in 0..4 {
             f.borrow_mut().on_report.push_back(vec![Action::Rediscover]);
@@ -2547,7 +2463,7 @@ quirks = { query_wakes = true }
         let out = hub.handle(HubInput::Tick, 1_000 + 59_999);
         assert!(out.is_empty(), "{out:?}");
         assert!(state(&hub, &a).is_some());
-        // The scheduler keeps the device through the grace.
+
         assert_eq!(hub.audio_ready_at(&a), Some(100_000));
 
         let out = hub.handle(HubInput::Tick, 1_000 + 60_000);
@@ -2582,7 +2498,6 @@ quirks = { query_wakes = true }
         assert_eq!(snap[0].level, Some(Level::Percent(50)));
         assert_eq!(snap[0].presence, Presence::Online);
 
-        // The grace no longer applies, and the new engine owns the device.
         hub.handle(HubInput::Tick, 200_000);
         assert!(state(&hub, &a).is_some());
         hub.handle(HubInput::RefreshNow, 200_000);
@@ -2656,7 +2571,7 @@ quirks = { query_wakes = true }
         assert_eq!(verification(&r), Verification::SourceVerified);
         assert_eq!(verification(&o), Verification::Generic);
         let s = state(&hub, &h).unwrap();
-        // A catalog entry names the device, whatever it calls itself.
+
         assert_eq!(s.name, "PRO X Wireless");
         assert_eq!(s.kind, DeviceKind::Mouse);
         assert_eq!(s.presence, Presence::Online);
@@ -2674,7 +2589,6 @@ quirks = { query_wakes = true }
         ]);
         let mut hub = hub(&[(1, &receiver)]);
 
-        // A receiver whose own USB PID (0x0ABA here) has an entry: the entry is not the slots'.
         hub.handle(HubInput::GroupArrived(group(1, 0x046D, 0x0ABA)), 0);
 
         let s = state(&hub, &known).unwrap();
@@ -2683,7 +2597,7 @@ quirks = { query_wakes = true }
         let s = state(&hub, &unknown).unwrap();
         assert_eq!(s.name, "Mouse");
         assert_eq!(s.verification, Verification::SourceVerified);
-        // Without a wireless PID a receiver device gets the family entry, never the receiver's.
+
         let s = state(&hub, &plain).unwrap();
         assert_eq!(s.name, "Mouse");
         assert_eq!(s.verification, Verification::SourceVerified);
@@ -2705,11 +2619,9 @@ quirks = { query_wakes = true }
         let mut hub = hub(&[(1, &receiver), (2, &cable)]);
         hub.handle(HubInput::GroupArrived(group(1, 0x046D, 0xC547)), 0);
 
-        // The same mouse plugged in by its cable (046D:C094) registers the same key.
         hub.handle(HubInput::GroupArrived(group(2, 0x046D, 0xC094)), 10);
         assert_eq!(state(&hub, &k).unwrap().name, "PRO X Superlight");
 
-        // Unplugged: the receiver owns it again, name unchanged.
         hub.handle(HubInput::GroupRemoved(GroupId(2)), 20);
         let s = state(&hub, &k).unwrap();
         assert_eq!(s.name, "PRO X Superlight");
@@ -2801,7 +2713,7 @@ quirks = { query_wakes = true }
         let out = hub.handle(report(1), 2);
 
         assert_eq!(out, vec![HubOutput::StateChanged]);
-        // The min gap limits only activity; a query-waking device is never asked on a link-up.
+
         assert_eq!(
             grants(&f),
             vec![
@@ -2816,7 +2728,6 @@ quirks = { query_wakes = true }
         }
     }
 
-    /// A device that is read on activity, at most every 100 s.
     fn activity_gap() -> Capabilities {
         Capabilities {
             pushes_battery: false,
@@ -2965,7 +2876,7 @@ quirks = { query_wakes = true }
                 bytes: vec![0x11],
             },
             HubInput::Tick,
-            report(2), // Nested grant triggered from Input cannot inherit its permission.
+            report(2),
         ] {
             let out = hub.handle(input, 100_000);
             assert!(out.is_empty(), "{out:?}");
@@ -3034,8 +2945,7 @@ quirks = { query_wakes = true }
             .on_grant
             .push_back(vec![register_with(&a, activity_gap(), None)]);
         let mut hub = hub(&[(1, &f)]);
-        // The discovery that registers a device reads its battery: audio already playing
-        // must not ask again at once.
+
         hub.handle(logi(1), 1_000);
         assert_eq!(hub.audio_ready_at(&a), Some(101_000));
 
@@ -3066,7 +2976,6 @@ quirks = { query_wakes = true }
         hub.handle(HubInput::GroupRemoved(GroupId(1)), 1_000);
         hub.handle(logi(2), 2_000);
 
-        // The refresh ended the registration's wake: the default gap, from the new read.
         hub.handle(HubInput::Activity(a.clone()), 601_999);
         assert_eq!(grants(&second), vec![(group_key(2), Trigger::Arrival)]);
         hub.handle(HubInput::Activity(a.clone()), 602_000);
@@ -3139,11 +3048,11 @@ quirks = { query_wakes = true }
         f.borrow_mut()
             .on_grant
             .push_back(vec![register_with(&a, activity_gap(), None)]);
-        // A headset switched on during playback broadcasts its level: no read right after.
+
         f.borrow_mut()
             .on_report
             .push_back(vec![level_update(&a, 80)]);
-        // A presence change alone is no reading.
+
         f.borrow_mut()
             .on_report
             .push_back(vec![Action::Update(DeviceUpdate {
@@ -3160,7 +3069,6 @@ quirks = { query_wakes = true }
         assert_eq!(hub.audio_ready_at(&a), Some(150_000));
     }
 
-    /// A device asked during use, with the headset's 5-minute minimum.
     fn polled() -> Capabilities {
         Capabilities {
             pushes_battery: false,
@@ -3204,8 +3112,7 @@ quirks = { query_wakes = true }
             .on_grant
             .push_back(vec![register_with(&a, polled(), None)]);
         let mut hub = hub(&[(1, &f)]);
-        // The registration reads the battery at 100 000; the post-wake grant follows at
-        // the minimum.
+
         hub.handle(logi(1), 100_000);
         hub.handle(HubInput::Activity(a.clone()), 400_000);
         assert_eq!(grants(&f).last(), Some(&(a.clone(), Trigger::Activity)));
@@ -3224,7 +3131,7 @@ quirks = { query_wakes = true }
         f.borrow_mut()
             .on_report
             .push_back(vec![Action::Asleep(a.clone())]);
-        // The headset switched on again pushes its level.
+
         f.borrow_mut()
             .on_report
             .push_back(vec![level_update(&a, 90)]);
@@ -3257,7 +3164,7 @@ quirks = { query_wakes = true }
         f.borrow_mut()
             .on_grant
             .push_back(vec![register_with(&a, polled(), None)]);
-        // The post-wake activity grant reads nothing; the link-up's grant reads the level.
+
         f.borrow_mut().on_grant.push_back(vec![]);
         f.borrow_mut()
             .on_grant
@@ -3283,7 +3190,6 @@ quirks = { query_wakes = true }
         assert_eq!(hub.audio_ready_at(&a), Some(t + 300_000 + 1_800_000));
     }
 
-    /// A reading of `key` with status `charge`.
     fn charge_update(key: &DeviceKey, charge: Charge) -> Action {
         Action::Update(DeviceUpdate {
             level: Some(Level::Percent(50)),
@@ -3293,7 +3199,6 @@ quirks = { query_wakes = true }
         })
     }
 
-    /// `a` registered at 0 with `caps` and pushing a reading with status `charge` at 0.
     fn registered_with_charge(f: &Fake, a: &DeviceKey, caps: Capabilities, charge: Charge) -> Hub {
         f.borrow_mut()
             .on_grant
@@ -3312,14 +3217,13 @@ quirks = { query_wakes = true }
         let f = fake();
         let a = dev("dev-a");
         let mut hub = registered_with_charge(&f, &a, polled(), Charge::Charging);
-        // Each read finds it still charging.
+
         for _ in 0..2 {
             f.borrow_mut()
                 .on_grant
                 .push_back(vec![charge_update(&a, Charge::Charging)]);
         }
 
-        // First after the wake at the minimum, then at the default interval.
         assert_eq!(hub.next_deadline(), Some(300_000));
         hub.handle(HubInput::Tick, 299_999);
         assert_eq!(grants(&f).len(), 1, "not yet");
@@ -3362,7 +3266,7 @@ quirks = { query_wakes = true }
             assert_eq!(hub.next_deadline(), None, "{what}");
             hub.handle(HubInput::Tick, 900_000);
             assert_eq!(grants(&f).len(), 2, "{what}");
-            // Audio asks it again, except while asleep.
+
             hub.handle(HubInput::Activity(a.clone()), 900_000);
             assert_eq!(
                 grants(&f).len(),
@@ -3437,7 +3341,6 @@ quirks = { query_wakes = true }
         hub.handle(logi(1), 0);
         hub.handle(logi(2), 0);
 
-        // `b` moved to group 2; group keys are not devices.
         assert_eq!(hub.keys_of(GroupId(1)), std::slice::from_ref(&a));
         assert_eq!(hub.keys_of(GroupId(2)), std::slice::from_ref(&b));
         assert!(hub.keys_of(GroupId(3)).is_empty());
@@ -3632,7 +3535,7 @@ quirks = { query_wakes = true }
             .borrow_mut()
             .on_report
             .push_back(vec![level_update(&k, 39)]);
-        // Registers again without a reading (e.g. the device is asleep).
+
         let Action::Register {
             caps,
             mut initial,
@@ -3657,7 +3560,7 @@ quirks = { query_wakes = true }
             .on_report
             .push_back(vec![Action::Unregister(k.clone())]);
         let mut hub = hub(&[(1, &first), (2, &second), (3, &third)]);
-        // Two identical dongles without unit ids, then a third.
+
         for id in 1..=3 {
             hub.handle(HubInput::GroupArrived(group(id, 0x046D, 0x0ABA)), 0);
         }
@@ -3665,7 +3568,6 @@ quirks = { query_wakes = true }
         assert_eq!(keys, [k.clone(), k2.clone(), k3.clone()]);
         assert_eq!(hub.keys_of(GroupId(2)), std::slice::from_ref(&k2));
 
-        // The engine keeps speaking its own key; the hub maps it both ways.
         hub.handle(report(2), 10);
         assert_eq!(state(&hub, &k2).unwrap().level, Some(Level::Percent(40)));
         assert_eq!(state(&hub, &k).unwrap().level, Some(Level::Percent(90)));
@@ -3681,20 +3583,19 @@ quirks = { query_wakes = true }
         hub.handle(report(3), 30);
         assert_eq!(state(&hub, &k3).unwrap().presence, Presence::Offline);
 
-        // The first leaves: the second keeps `#2` until it registers again.
         hub.handle(HubInput::GroupRemoved(GroupId(1)), 40);
         hub.handle(report(2), 50);
         assert_eq!(state(&hub, &k2).unwrap().level, Some(Level::Percent(39)));
         assert_eq!(state(&hub, &k).unwrap().presence, Presence::Offline);
         hub.handle(report(2), 60);
         assert_eq!(hub.keys_of(GroupId(2)), std::slice::from_ref(&k));
-        // It takes its own last values along, not those the first device left behind.
+
         let s = state(&hub, &k).unwrap();
         assert_eq!(s.level, Some(Level::Percent(39)));
         assert_eq!(s.presence, Presence::Asleep);
         let keys: Vec<DeviceKey> = hub.snapshot().into_iter().map(|s| s.key).collect();
         assert_eq!(keys, [k.clone(), k3.clone()], "no `#2` entry left behind");
-        // The first device's grace no longer applies to the key.
+
         hub.handle(HubInput::Tick, 40 + REMOVAL_GRACE_MS);
         assert!(state(&hub, &k).is_some());
     }

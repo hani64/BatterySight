@@ -1,8 +1,3 @@
-# SONiX control uses MI_03 / FFFF:0001, 64 wire bytes plus Windows' ID slot.
-# Fusion2 events use MI_01 / Input Report ID 05. No fixed Windows RX usage or
-# length is published; the engine checks cached descriptor caps for the ID.
-# The cable PIDs and other 3710 protocols are intentionally not admitted here.
-
 [[device]]
 name = "Pulsar Fusion2 1K Dongle"
 vid = 0x3710

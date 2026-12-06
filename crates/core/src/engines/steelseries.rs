@@ -1,5 +1,3 @@
-//! SteelSeries Nova dongles (unnumbered) and stations (numbered), battery only.
-
 use crate::catalog::{CollectionSelector, DeviceEntry, EngineKind, SteelseriesReport};
 use crate::engine::{Action, BytePattern, Engine, WriteRule};
 use crate::hid::{
@@ -21,12 +19,10 @@ const CAPS: Capabilities = Capabilities {
     min_query_gap_ms: 0,
 };
 
-/// Only the first compatible reply inside this window after a query is attributed to it.
-/// B0 lacks a transaction ID; an interleaved GG reply is indistinguishable.
 pub const REPLY_MS: Ms = 2_000;
-/// How long a base station needs after it is found before its first query.
+
 pub const STATION_SETTLE_MS: Ms = 5_000;
-/// How long a dongle needs after it is found before its first query.
+
 const DONGLE_SETTLE_MS: Ms = 1_500;
 
 const fn b0<const N: usize>(id: u8) -> [u8; N] {
@@ -83,8 +79,6 @@ impl SteelseriesReport {
     }
 
     fn level(self, raw: u8) -> Option<Level> {
-        // Linux hid-steelseries-arctis.c and LAM: Nova 7 uses quarter steps;
-        // LAM/omni-linux show Nova Pro's eight steps, truncated to whole percent.
         let percent = match self {
             Self::Nova7Steps | Self::Arctis7Plus if raw <= 4 => raw * 25,
             Self::Station06Steps if raw <= 8 => (u16::from(raw) * 100 / 8) as u8,
@@ -95,7 +89,6 @@ impl SteelseriesReport {
     }
 }
 
-/// A headset uses bit 0; GameBuds use bits 0 and 1 for the active buds.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Link(u8);
 
@@ -141,7 +134,7 @@ fn radio_link(value: u8) -> Option<Link> {
 
 fn station_status_charge(value: u8) -> Option<Charge> {
     Some(match value {
-        1 => Charge::Unknown, // No charging information; radio state is independent.
+        1 => Charge::Unknown,
         2 => Charge::Charging,
         4 => Charge::Full,
         8 => Charge::Discharging,
@@ -215,7 +208,7 @@ impl SteelseriesEngine {
             product,
         ) {
             Match::Unique(c) if c.id != command => Some(c.id),
-            Match::Absent => None, // The command collection also carries B0 input.
+            Match::Absent => None,
             _ => return Match::Denied,
         };
         Match::Unique((command, events, report.request()[0]))
@@ -306,7 +299,7 @@ impl SteelseriesEngine {
             return Vec::new();
         }
         let charge = charge.or(self.pending_dongle_charge.take());
-        // A link change alone is not a reading: the last battery keeps its age.
+
         if self.registered && (!up || (level.is_none() && charge.is_none())) {
             return vec![Action::Presence {
                 key: self.key.clone(),
@@ -385,14 +378,14 @@ impl SteelseriesEngine {
 
     fn buds_link_changed(&mut self, link: Link) -> Vec<Action> {
         let old_level = self.sampled_bud_level();
-        // A docked bud's reading belongs to its previous link, not its next one.
+
         for (index, level) in self.bud_levels.iter_mut().enumerate() {
             if !link.bud_active(index) {
                 *level = None;
             }
         }
         let level = self.sampled_bud_level();
-        // On link-up without a sample, wait for battery input before publishing.
+
         if link.up() && (level.is_none() || level == old_level) {
             return Vec::new();
         }
@@ -405,7 +398,6 @@ impl SteelseriesEngine {
         }
         let (link, level, charge) = match self.report {
             SteelseriesReport::GameBuds => {
-                // LAM's GameBuds RF fields; BT states at [2..4] do not describe this link.
                 let link = Link::buds(bytes[4], bytes[5])?;
                 let (left, right) = (bytes[6], bytes[7]);
                 if left > 100 || right > 100 {
@@ -419,7 +411,6 @@ impl SteelseriesEngine {
                 station_status_charge(bytes[15])?,
             ),
             report => {
-                // Windows supplies a zero before B0; transport code must not strip it.
                 let conn = bytes[2];
                 if conn > 3 {
                     return None;
@@ -442,7 +433,7 @@ impl SteelseriesEngine {
         } else {
             Source::Push
         };
-        // A status is an observation, even when it changes the known link state.
+
         Some(self.update(link.up(), level, Some(charge), source))
     }
 
@@ -451,7 +442,6 @@ impl SteelseriesEngine {
             return None;
         };
         if self.report == SteelseriesReport::GameBuds {
-            // GameBuds B9/BB are settings; only B5 carries the RF link here.
             return match *bytes {
                 [0, 0xB5, _, _, left, right, ..] => Some(self.link_event(Link::buds(left, right)?)),
                 [0, 0xB7, left @ 0..=100, right @ 0..=100, ..] => {
@@ -484,13 +474,13 @@ impl SteelseriesEngine {
             [0x07, 0xB5, _, _, link, ..] => Some(self.link_event(radio_link(link)?)),
             [0x07, 0xB7, raw, _, state, ..] => {
                 let level = self.report.level(raw)?;
-                // GG distinguishes the B7 charging enum from B0 headset-battery status.
+
                 let charge = if state == 4 {
                     Charge::NotCharging
                 } else {
                     station_status_charge(state)?
                 };
-                // Unknown charge alone cannot establish presence, but may update it.
+
                 if self.link == Some(Link::DOWN)
                     || (self.link.is_none() && !self.registered && charge == Charge::Unknown)
                 {
@@ -534,7 +524,6 @@ impl Engine for SteelseriesEngine {
             Trigger::Connected | Trigger::Resume | Trigger::RefreshNow
                 if now >= self.settle_until && grant.max_requests > 0 =>
             {
-                // If this event beat a due arrival Tick, a single request serves both.
                 self.arrival = None;
                 self.request(grant.id, now)
             }

@@ -1,0 +1,62 @@
+# Device Catalog
+
+All built-in device definitions live in TOML files under `crates/core/catalog/` and are embedded and parsed by `crates/core/src/catalog.rs` (`BUILTIN_SOURCES`, `Catalog::builtin`). Every catalog file is strictly data with zero `#` comments; protocol notes and evidence links belong here and in each entry's `source` field.
+
+## Entry Schema
+
+Each `[[device]]` row declares:
+
+- `name`: Display name shown in the UI; overrides any name reported by the device itself.
+- `vid`: USB vendor ID (`u16`).
+- `pids` and/or `wpids`: Every entry requires at least one ID (`CatalogError::MissingIds`). USB `pids` and wireless `wpids` are separate namespaces:
+  - `pids`: Direct USB product IDs (the device itself on cable, or a dedicated single-device dongle/base station).
+  - `wpids`: Wireless product IDs reported by a receiver for a paired slot; a receiver's own USB PID never identifies paired devices.
+- `kind`: `mouse`, `keyboard`, `headset`, `speaker`, `controller`, or `other`.
+- `engine`: Protocol engine (`hidpp`, `steelseries`, `hyperx`, `rapoo`, `sonix`).
+- `status`: `hardware-tested`, `source-verified`, or `community-tested`. `generic` is rejected in catalog files (`parse_status`) because it is runtime-only for uncataloged family matches.
+- `source`: Mandatory non-empty verification evidence (`CatalogError::MissingSource`).
+- `receive` / `send`: Optional `CollectionSelector` tables (`usage_page`, `usage`, `interface`, `input_len`, `output_len`, `feature_len`, `product_contains`). All specified fields must match the same HID top-level collection. `product_contains` is an ASCII case-insensitive substring of the OS-cached PnP product name (never a HID string request).
+- Engine-specific fields:
+  - `quirks`: `voltage_curve` (named curve in `crates/core/src/engines/hidpp/curves.rs`), `query_wakes` (query wakes device, so only observed activity justifies one), `no_in_use_push` (reports battery only at power on/off, so read on observed audio activity with a 5-minute floor and 10-minute default).
+  - `rapoo`: `RapooSpec` input status format and optional known wired PID.
+  - `steelseries`: `SteelSeriesReport` layout, battery scale, and report ID.
+  - `hyperx`: `HyperxReport` exact control report format.
+
+`[[family]]` entries grant engine coverage for all devices of a vendor (`vid`) without a specific `[[device]]` entry (currently Logitech HID++ only).
+
+## Per-Vendor Catalog Notes
+
+### Logitech (`crates/core/catalog/logitech.toml`)
+
+- Vendor ID `0x046D`. Devices without an entry are covered by the `[[family]]` HID++ entry.
+- Direct dongles (such as the PRO X Wireless headset `046D:0ABA`, `hardware-tested`, and `046D:0AAA`) match via `pids`.
+- Receiver-paired devices (such as PRO X Superlight `wpids = [0x4093]` on a C547 receiver, plus its direct cable PID `0xC094`) match behind a receiver exclusively via the `wpid` reported in the receiver's `0x41` notification; without a `wpid`, the device falls back to the vendor family entry.
+- `no_in_use_push = true` on PRO X Wireless (`046D:0ABA`, `046D:0AAA`) enables audio-gated reads while sound is actively playing (10-minute default, 5-minute minimum floor).
+
+### SteelSeries (`crates/core/catalog/steelseries.toml`)
+
+- Exact USB PID/protocol rows only; there is no SteelSeries vendor family fallback.
+- `send` also receives `B0` battery replies on the same collection.
+- `receive` selects the separate input-only event collection even when that collection advertises an output capability.
+- Windows `HIDP_CAPS` lengths include the leading report ID byte even for unnumbered reports.
+
+### HyperX (`crates/core/catalog/hyperx.toml`)
+
+- One vendor collection carries both reads and output. Lengths are Windows HID widths including the numbered report ID; do not substitute alternate widths or writes.
+- Key external capture references for cataloged rows:
+  - `03F0:05B7` / `03F0:0C9D` / `03F0:0FCC` (Cloud III Wireless / Cloud II Core): Windows `05B7` event capture in HyperBatteryMonitor `#13`; Windows `0FCC` selector/exchange in HaloBattery `#435`/`#436`.
+  - `03F0:0995` (Cloud II Core Wireless): NGENUITY capture and analysis in HaloBattery `#155`/`#177`.
+  - `03F0:098D` (Cloud Alpha Wireless): Interleaved `25` push and query replies in HyperHeadset `#26`; Windows caps in HaloBattery `#220`/`#318`.
+  - `03F0:08BE` (Cloud Alpha 2 Wireless): Windows HID descriptor/captures in HaloBattery `#26`.
+  - `03F0:0F98` (Pulsefire Haste 2 Wireless): NGENUITY USB capture and HID descriptor in `ngenuity-linux-cli`; native Windows collection in `lares` PR `#85`.
+
+### Pulsar (`crates/core/catalog/pulsar.toml`)
+
+- SONiX control uses `MI_03` / `FFFF:0001` (64 wire bytes plus Windows' report ID slot = 65 bytes).
+- Fusion2 events use `MI_01` / Input Report ID `05`. Because no fixed Windows RX usage or length is published, the engine inspects cached HID descriptor capabilities (`has_input_report_5`) for Report ID `05`.
+- Cable PIDs and other `3710` protocols are intentionally not admitted.
+
+### Rapoo (`crates/core/catalog/rapoo.toml`)
+
+- Rapoo VT interrupt input only; no vendor family fallback and no command selectors (strictly read-only passive listening).
+- For `CH584` entries, Rapoo A HUB identifies the input handler and collection without a fixed descriptor input width; the status body requires eight payload bytes.

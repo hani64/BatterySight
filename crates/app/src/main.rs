@@ -21,7 +21,6 @@ use windows::Win32::System::Console::{
 use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 use windows::core::w;
 
-/// How long a `--takeover` instance waits for the one it replaces to end.
 const TAKEOVER_WAIT_MS: u32 = 10_000;
 
 fn main() {
@@ -34,7 +33,7 @@ fn main() {
         Err(Some(instance)) => instance,
     };
     let takeover = has("--takeover");
-    // Before any window exists: these block this thread briefly (disk, registry).
+
     let store = Store::start();
     let mut settings = store.load_settings();
     settings.autostart = std::env::current_exe().is_ok_and(|exe| autostart::is_enabled(&exe));
@@ -53,15 +52,10 @@ fn main() {
     std::process::exit(code);
 }
 
-/// Ownership of the named mutex `Local\BatterySight` (one instance per session). Owned by
-/// the main thread, which runs the UI for the life of the process; a process that ends
-/// without releasing it leaves it abandoned, which hands it to the next waiter.
 struct SingleInstance(HANDLE);
 
 impl SingleInstance {
-    /// `None` when another instance holds the mutex (after waiting for it with `takeover`).
     fn acquire(takeover: bool) -> Option<SingleInstance> {
-        // SAFETY: literal name; the handle is closed by `Drop` or below.
         unsafe {
             let mutex = CreateMutexW(None, true, w!(r"Local\BatterySight")).ok()?;
             if GetLastError() != ERROR_ALREADY_EXISTS {
@@ -81,7 +75,6 @@ impl SingleInstance {
 
 impl Drop for SingleInstance {
     fn drop(&mut self) {
-        // SAFETY: the mutex is owned by this thread and the handle is ours.
         unsafe {
             let _ = ReleaseMutex(self.0);
             let _ = CloseHandle(self.0);
@@ -89,10 +82,6 @@ impl Drop for SingleInstance {
     }
 }
 
-/// The steps before the UI: a command-line tool's exit code (`Ok`), otherwise the
-/// single-instance check's result, which is `None` when another instance runs. The CLI tools
-/// run before the single-instance check and the store, so they work beside a running
-/// instance. `--list` logs like the app; `--dump` and `--capture` add no log lines.
 fn dispatch(
     args: &[OsString],
     acquire: impl FnOnce(bool) -> Option<SingleInstance>,
@@ -100,13 +89,10 @@ fn dispatch(
     if let Some(code) = run_cli(args) {
         return Ok(code);
     }
-    // `--takeover` (hidden): started by the widget watchdog just before it ends this
-    // instance, so wait for the instance to go instead of leaving.
+
     Err(acquire(args.iter().any(|arg| arg == "--takeover")))
 }
 
-/// Runs `--list`, `--dump` or `--capture` and returns its exit code, or `None` to start the
-/// app.
 fn run_cli(args: &[OsString]) -> Option<i32> {
     if args.first().is_some_and(|arg| arg == "--list") {
         attach_parent_console();
@@ -117,12 +103,8 @@ fn run_cli(args: &[OsString]) -> Option<i32> {
     Some(diagnostics::run(command))
 }
 
-/// A GUI-subsystem process has no console: prints go to the console it was started from.
-/// Output redirected to a file or pipe keeps its handle, which attaching would replace, so
-/// a redirected stdout (a capture to a file) still leaves messages on the console's stderr.
 fn attach_parent_console() {
     let redirected = |kind| {
-        // SAFETY: no pointers involved; `GetFileType` of an invalid handle is FILE_TYPE_UNKNOWN.
         unsafe { GetStdHandle(kind) }
             .ok()
             .filter(|&h| matches!(unsafe { GetFileType(h) }, FILE_TYPE_DISK | FILE_TYPE_PIPE))
@@ -131,11 +113,10 @@ fn attach_parent_console() {
     if out.is_some() && err.is_some() {
         return;
     }
-    // SAFETY: no pointers involved. Failure (no parent console) just leaves no output.
+
     if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_ok() {
         for (kind, handle) in [(STD_OUTPUT_HANDLE, out), (STD_ERROR_HANDLE, err)] {
             if let Some(handle) = handle {
-                // SAFETY: restores a handle this process already had open.
                 let _ = unsafe { SetStdHandle(kind, handle) };
             }
         }

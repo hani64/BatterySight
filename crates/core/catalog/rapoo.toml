@@ -1,5 +1,3 @@
-# Rapoo VT interrupt input only. No vendor family fallback or command selectors.
-
 [[device]]
 name = "Rapoo VT7"
 vid = 0x24AE
@@ -33,8 +31,6 @@ source = "k997/rapoo readme.md (Protocol): FF00:0002, report 07 with 18 payload 
 receive = { usage_page = 0xFF00, usage = 0x0002, input_len = 19 }
 rapoo = { report = "nordic", wired_pid = 0x46A9 }
 
-# A HUB identifies the CH584 input handler and collection, but gives no fixed
-# descriptor input width. The status body has eight required payload bytes.
 [[device]]
 name = "Rapoo VT1 SE"
 vid = 0x24AE
