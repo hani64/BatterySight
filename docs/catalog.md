@@ -29,7 +29,7 @@ Each `[[device]]` row declares:
 ### Logitech (`crates/core/catalog/logitech.toml`)
 
 - Vendor ID `0x046D`. Devices without an entry are covered by the `[[family]]` HID++ entry.
-- Direct dongles (such as the PRO X Wireless headset `046D:0ABA`, `hardware-tested`, and `046D:0AAA`) match via `pids`.
+- Direct dongles (such as the PRO X Wireless headset `046D:0ABA`, `hardware-tested`, `046D:0AAA`, and `source-verified` wireless headsets `G933`, `G935`, `G533`, `G535`, `G733`, `PRO X 2 LIGHTSPEED`, and `G522 LIGHTSPEED`) match via `pids`.
 - Receiver-paired devices (such as PRO X Superlight `wpids = [0x4093]` on a C547 receiver, plus its direct cable PID `0xC094`) match behind a receiver exclusively via the `wpid` reported in the receiver's `0x41` notification; without a `wpid`, the device falls back to the vendor family entry.
 - `no_in_use_push = true` on PRO X Wireless (`046D:0ABA`, `046D:0AAA`) enables audio-gated reads while sound is actively playing (10-minute default, 5-minute minimum floor).
 

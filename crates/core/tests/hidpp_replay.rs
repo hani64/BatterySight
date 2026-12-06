@@ -250,6 +250,33 @@ fn receiver_mouse_discovery() {
 }
 
 #[test]
+fn builtin_logitech_headsets_resolve_with_source_verified_metadata() {
+    let cat = Catalog::builtin();
+    for (pid, expected_name) in [
+        (0x0A5B, "G933 Artemis Spectrum"),
+        (0x0A87, "G935 Wireless Gaming Headset"),
+        (0x0A66, "G533 Wireless Gaming Headset"),
+        (0x0AC4, "G535 LIGHTSPEED Wireless Gaming Headset"),
+        (0x0AB5, "G733 LIGHTSPEED Wireless Gaming Headset"),
+        (0x0AFE, "G733 LIGHTSPEED Wireless Gaming Headset"),
+        (0x0B1F, "G733 LIGHTSPEED Wireless Gaming Headset"),
+        (0x0AF7, "PRO X 2 LIGHTSPEED Gaming Headset"),
+        (0x0AFB, "PRO X 2 LIGHTSPEED Gaming Headset"),
+        (0x0AFC, "PRO X 2 LIGHTSPEED Gaming Headset"),
+        (0x0B18, "G522 LIGHTSPEED Wireless Gaming Headset"),
+    ] {
+        let entry = cat
+            .devices()
+            .iter()
+            .find(|d| d.vid == 0x046D && d.pids.contains(&pid))
+            .unwrap_or_else(|| panic!("missing catalog entry for 046D:{pid:04X}"));
+        assert_eq!(entry.name, expected_name);
+        assert_eq!(entry.kind, DeviceKind::Headset);
+        assert_eq!(entry.status, Verification::SourceVerified);
+    }
+}
+
+#[test]
 fn headset_long_only_discovery() {
     let name = "headset_long_only_discovery.txt";
     let hub = replay(
