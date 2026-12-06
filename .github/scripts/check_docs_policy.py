@@ -215,8 +215,19 @@ def heading_slug(title: str) -> str:
     cleaned = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", cleaned)
     cleaned = cleaned.strip().lower()
     cleaned = re.sub(r"[^\w\s-]", "", cleaned)
-    cleaned = re.sub(r"\s+", "-", cleaned)
+    cleaned = re.sub(r"\s", "-", cleaned)
     return cleaned
+
+
+def parse_link_destination(raw: str) -> str:
+    text = raw.strip()
+    if not text:
+        return ""
+    if text.startswith("<"):
+        end = text.find(">")
+        if end != -1:
+            return text[1:end].strip()
+    return text.split(None, 1)[0]
 
 
 def markdown_anchors(text: str) -> set[str]:
@@ -303,34 +314,50 @@ def main() -> int:
         for p in all_md
     }
 
+    root_resolved = ROOT.resolve()
     link_re = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
+    ref_def_re = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*(.+?)\s*$")
+
+    def check_target(md_path: Path, rel: str, lineno: int, raw_target: str) -> None:
+        target = parse_link_destination(raw_target)
+        if not target or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target):
+            return
+        if target.startswith("#"):
+            anchor = target[1:]
+            if anchor not in anchor_cache[md_path.resolve()]:
+                errors.append(f"{rel}:{lineno}: broken anchor #{anchor}")
+            return
+        if "#" in target:
+            file_part, anchor = target.split("#", 1)
+        else:
+            file_part, anchor = target, None
+        if file_part.startswith("/"):
+            resolved = (root_resolved / file_part.lstrip("/")).resolve()
+        else:
+            resolved = (md_path.parent / file_part).resolve()
+        if resolved != root_resolved and root_resolved not in resolved.parents:
+            errors.append(f"{rel}:{lineno}: link target escapes repository root: {target}")
+            return
+        if not resolved.exists():
+            errors.append(f"{rel}:{lineno}: broken link {target}")
+            return
+        if anchor is not None and resolved.suffix.lower() == ".md":
+            anchors = anchor_cache.setdefault(
+                resolved, markdown_anchors(resolved.read_text(encoding="utf-8"))
+            )
+            if anchor not in anchors:
+                errors.append(f"{rel}:{lineno}: broken anchor {target}")
+
     for md_path in all_md:
         rel = md_path.relative_to(ROOT).as_posix()
         text = md_path.read_text(encoding="utf-8")
         for lineno, line in strip_fenced_blocks(text):
+            ref_match = ref_def_re.match(line)
+            if ref_match:
+                check_target(md_path, rel, lineno, ref_match.group(1))
+                continue
             for match in link_re.finditer(line):
-                target = match.group(1).strip().strip("<>")
-                if not target or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target):
-                    continue
-                if target.startswith("#"):
-                    anchor = target[1:]
-                    if anchor not in anchor_cache[md_path.resolve()]:
-                        errors.append(f"{rel}:{lineno}: broken anchor #{anchor}")
-                    continue
-                if "#" in target:
-                    file_part, anchor = target.split("#", 1)
-                else:
-                    file_part, anchor = target, None
-                resolved = (md_path.parent / file_part).resolve()
-                if not resolved.exists():
-                    errors.append(f"{rel}:{lineno}: broken link {target}")
-                    continue
-                if anchor is not None and resolved.suffix.lower() == ".md":
-                    anchors = anchor_cache.setdefault(
-                        resolved, markdown_anchors(resolved.read_text(encoding="utf-8"))
-                    )
-                    if anchor not in anchors:
-                        errors.append(f"{rel}:{lineno}: broken anchor {target}")
+                check_target(md_path, rel, lineno, match.group(1))
 
     docs_index = docs_dir / "README.md"
     if not docs_index.exists():

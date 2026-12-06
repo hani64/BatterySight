@@ -2,11 +2,11 @@
 
 ## Engine Selection
 
-`crates/core/src/engines/mod.rs` resolves a physical HID group's `EngineSelection` before opening handles (`select`, `select_with_product`, `is_admitted`, `group_uses_collection`):
+`crates/core/src/engines/mod.rs` resolves a physical HID group's `Selection` before opening handles (`select`, `select_with`, `wants`, `Selection::reads`):
 
-- Matches catalog candidates by VID/PID descriptors first; only asks the caller for cached PnP product metadata when a candidate has a `product_contains` gate (`None` means metadata unavailable, never a mismatch).
+- Matches catalog candidates by VID/PID descriptors first; only asks the caller for cached PnP product metadata when a candidate has a `product` gate (`None` means metadata unavailable, never a mismatch).
 - A cataloged USB PID must pass its own descriptor/product gates and never falls back to a broad vendor family default.
-- Ambiguous matches (multiple entries or multiple collections tying for a role) fail closed (`SelectionError::Ambiguous`).
+- Ambiguous matches (multiple entries or multiple collections tying for a role) fail closed (returning `None`).
 - Once selected, a handle open failure never silently reselects another entry or promotes an alternate collection to the command role.
 - `shared_key` reports keys built without a unique hardware serial/unit ID so `Hub::claim` can disambiguate identical devices present simultaneously.
 
@@ -15,7 +15,7 @@
 `crates/core/src/engines/steelseries.rs` supports SteelSeries Nova dongles (unnumbered reports) and base stations (numbered reports), battery-only.
 
 - **Timing**:
-  - `REPLY_WINDOW_MS` (`2_000` ms): `B0` replies have no transaction ID and are indistinguishable from GG traffic, so only the first compatible reply inside this window is attributed to a query.
+  - `REPLY_MS` (`2_000` ms): `B0` replies have no transaction ID and are indistinguishable from GG traffic, so only the first compatible reply inside this window is attributed to a query.
   - `STATION_SETTLE_MS` (`5_000` ms) / `DONGLE_SETTLE_MS` (`1_000` ms): delay after discovery before the first query.
 - **Framing and scales**:
   - Windows supplies a leading `0x00` report ID byte before unnumbered `B0` reports; transport code does not strip it.
@@ -29,7 +29,7 @@
 
 ## HyperX
 
-`crates/core/src/engines/hyperx.rs` supports `HX66` (Cloud III / Cloud II Core), `CloudAlpha` (`21 BB`), and `Universal` (`50`/`52`/`FB 0A`, e.g., Cloud Alpha 2 and Pulsefire Haste 2 Wireless).
+`crates/core/src/engines/hyperx.rs` supports `HyperxReport::Hx66` (Cloud III / Cloud II Core), `HyperxReport::Alpha21bb` (`21 BB`, Cloud Alpha), and `HyperxReport::Universal` (`50`/`52`/`FB 0A`, e.g., Cloud Alpha 2 and Pulsefire Haste 2 Wireless).
 
 - Replies and pushes use distinct selectors even on a shared open handle; only documented payload offsets are read (ignoring opaque trailing bytes such as Cloud Alpha's `0B` tail and mute state, which has no battery-model equivalent).
 - Off bursts include a zero-voltage battery push that is handled as off/asleep rather than a 0% sample.
@@ -70,9 +70,9 @@
 
 `crates/win/src/system/mod.rs` classifies HID device paths purely from Configuration Manager path strings without opening any device:
 
-- `Bus`: `Usb` (`HID#VID_...`), `Bluetooth` (`HID#{00001124-...}` Classic or `HID#{00001812-...}` GATT/LE), or `Other`.
-- `Vendor`: parses only the hardware segment (between the 1st and 2nd `#`, never the instance segment) into `UsbIf { vid, pid }` (`vid_045e&pid_0b12`, `vid&0002045e_pid&02e0`, `vid&02045e_pid&0b13`), `BluetoothSig(u16)` (source `0001`/`01`), or `Unknown`.
-- `usb_products`: extracts present USB-IF VID:PIDs from the NUL-separated interface list text alone.
+- `HidBus` (`hid_bus`): `Usb` (`HID#VID_...`), `Bluetooth` (`HID#{00001124-...}` Classic or `HID#{00001812-...}` GATT/LE), or `Other`.
+- `PathVendor` (`path_vendor`): parses only the hardware segment (between the 1st and 2nd `#`, never the instance segment) into `UsbIf { vid, pid }` (`vid_045e&pid_0b12`, `vid&0002045e_pid&02e0`, `vid&02045e_pid&0b13`), `BluetoothSig(u16)` (source `0001`/`01`), or `Unknown`.
+- `present_products` / `products_in`: extracts present USB-IF VID:PIDs from the NUL-separated interface list text alone.
 
 ## Bluetooth Cache
 
@@ -88,7 +88,7 @@
 
 `crates/win/src/system/xbox.rs` reads USB-cabled and Xbox Wireless Adapter controllers from local driver state via `Windows.Gaming.Input` (`RawGameController` / `Gamepad::TryGetBatteryReport`) with `XInput` as fallback. It sends nothing to any controller (no rumble, no `XInputSetState`, no GIP writes, no GameInput).
 
-- **Excluding Bluetooth pads**: over Bluetooth, WGI reports a placeholder lowest bucket and XInput reports disconnected. `xbox.rs` parses cached HID interface paths (`HidPaths`) and excludes any Microsoft product appearing on a non-USB HID path, carrying Microsoft's Bluetooth SIG company ID (`0x0006`), or failing to parse when its hardware segment mentions Microsoft's VID or its devnode lists `HID_DEVICE_SYSTEM_GAME` (failing closed on unreadable compatible IDs).
+- **Excluding Bluetooth pads**: over Bluetooth, WGI reports a placeholder lowest bucket and XInput reports disconnected. `xbox.rs` parses cached HID interface paths (`HidProducts` via `non_usb_products`) and excludes any Microsoft product appearing on a non-USB HID path, carrying Microsoft's Bluetooth SIG company ID (`0x0006`), or failing to parse when its hardware segment mentions Microsoft's VID or its devnode lists `HID_DEVICE_SYSTEM_GAME` (failing closed on unreadable compatible IDs).
 - **Quantization & provider lock**: only trusts documented WGI 100/70/40/10% buckets. Once WGI produces a valid bucket for an identified pad, XInput is never consulted again. XInput checks `XInputGetState` first and reads only `BATTERY_DEVTYPE_GAMEPAD` (ignoring adapter headset echoes), and maps slots only when every gamepad eligible for an XInput slot is an identified pad.
 - **Stable keys**: hashes non-empty `NonRoamableId` with fixed 64-bit FNV-1a into `pad:wgi:<16 hex>` (never storing the raw opaque ID); falls back to per-session `pad:wgi:<counter>` if absent or duplicated across two objects.
 - **Grace hiding**: pairs replugged WGI objects (same name/transport) or WGI-replacing-XInput rows 1-to-1 with departed rows in grace so duplicates do not linger.

@@ -25,7 +25,7 @@
 `crates/app/src/autostart.rs` manages `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (`BatterySight` quoted exe path) and `...\Explorer\StartupApproved\Run` (Windows Task Manager / Settings "Startup apps" override):
 
 - `is_enabled` runs once at startup before UI creation; `set` runs on `Store`'s writer thread, never on the UI thread.
-- `startup_approved_enabled` treats absent values as enabled and an odd first byte (`0x03...`) as disabled (matching Windows Task Manager and Electron's `GetLoginItemSettings` behavior); turning autostart on writes `02` followed by 11 zero bytes if `StartupApproved` had disabled it, and turning it off deletes both values.
+- `approved` treats absent values as enabled and an odd first byte (`0x03...`) as disabled (matching Windows Task Manager and Electron's `GetLoginItemSettings` behavior); turning autostart on writes `02` followed by 11 zero bytes if `StartupApproved` had disabled it, and turning it off deletes both values.
 
 ## Low-Battery Alerts
 
@@ -44,7 +44,7 @@
   1. External window messages and WinEvent callbacks never borrow `UI` state directly—they only post `WM_APP_*` messages (coalesced via `LAYOUT_PENDING`, `HOVER_PENDING`, `TIPS_PENDING`).
   2. Only `WM_APP_*` handlers borrow `UI` state; if already borrowed during a nested dispatch, the message is re-posted.
   3. No borrow is held across the menu's modal loop (`MENU_OPEN` suppresses hover cards while open).
-- **View building (`build_views`, `captions_for`, `distinguishing_word`)**: orders shown devices, hides excluded ones, marks offline grace devices with `×` (clearing stale low/charging styling), and generates compact 3-character uppercase disambiguation captions when multiple shown devices share a `DeviceKind` (falling back to last 3 letters or `1, 2, ...` ordinals on clashes).
+- **View building (`views`, `captions_for`, `distinguishing_word`)**: orders shown devices, hides excluded ones, marks offline grace devices with `×` (clearing stale low/charging styling), and generates compact 3-character uppercase disambiguation captions when multiple shown devices share a `DeviceKind` (falling back to last 3 letters or `1, 2, ...` ordinals on clashes).
 - **Session breaks & names**: records history session breaks on startup, `PBT_APMSUSPEND`, and `PBT_APMRESUMEAUTOMATIC`; remembers/prunes `Settings::names` and saves only when `Store::settings_loaded` is true.
 - **Theme**: reads `SystemUsesLightTheme` from the Personalize registry key (taskbar follows Windows mode, not app mode).
 
@@ -78,6 +78,7 @@
 `crates/app/src/ui/dwrite.rs` owns thread-local Direct2D/DirectWrite factories, system font collection, and a software DC render target:
 
 - `init` warms up factories and draws a 1×1 test DIB on the UI thread before any widget attaches to Explorer's input queue so font/rasterizer disk loads never stall the taskbar.
+- Creates `solid`, `dashed`, and optional `dotted` stroke styles (`StrokeKind::Solid`, `Dashed`, `Dotted`); if dotted style creation fails, `Engine::stroke` falls back to `dashed` without disabling DirectWrite.
 - A lost render target (`D2DERR_RECREATE_TARGET`) is rebuilt on the next paint; any other failure disables DirectWrite for the session and falls back to GDI.
 
 ## Tray Icons
@@ -89,7 +90,7 @@
 
 ## Tray Fallback Policy
 
-`crates/app/src/ui/fallback.rs` tracks `FallbackReason` (`UserChoice`, `Flag`, `Watchdog`, `CreateFailed`, `NoAnchor`), traces fallbacks to `sends.log`, and schedules bounded self-retries (`15 s`, `60 s`, `300 s`) only for transient failures (`CreateFailed`, `NoAnchor`)—never after a watchdog relaunch.
+`crates/app/src/ui/fallback.rs` tracks `TrayReason` (`UserChoice`, `TrayOnlyFlag`, `Watchdog`, `CreateFailed`, `NoAnchor`), traces fallbacks to `sends.log`, and schedules bounded self-retries (`15 s`, `60 s`, `300 s`) only for transient failures (`CreateFailed`, `NoAnchor`)—never after a watchdog relaunch.
 
 ## Context Menu
 
@@ -121,8 +122,8 @@
 
 `crates/app/src/ui/chart.rs` builds and renders the time-series battery plot:
 
-- `plot` extracts awake lines (carrying in the last sample before the window start), dashed sleep bridges (omitted if battery changed by more than `BRIDGE_MAX_DELTA` or if unobserved), and charging shaded spans; breaks lines on gaps longer than `SHORT_GAP_MS` (10 min) and omits `provisional` wake readings.
-- `columns` downsamples to at most first and last point per pixel column so paint cost is strictly $O(\text{width})$, merging adjacent/overlapping charging spans and preserving single-column steps without opening false gaps.
+- `plot` extracts awake lines (`Line`, carrying in the last sample before the window start), bridges (`BridgeKind`: dashed sleep bridges within `BRIDGE_MAX_CHANGE` = 5% and dotted rising bridges for >5% rises across sleep/unobserved gaps indicating likely off-PC charging), and charging shaded spans; continues short unobserved restarts within `SHORT_GAP_MS` (5 min) and `BRIDGE_MAX_CHANGE`, and omits `provisional` wake readings.
+- `columns` downsamples to a bounded number of sub-pixel points per pixel column, collapsing sub-visible sleep bridges (`< MIN_BRIDGE_PX` = 3 px) into continuous lines, smoothing small per-column jitter (`<= COLUMN_JITTER` = 3%) to a mean while keeping larger swings, and widening multi-minute charging spans (`>= MIN_CHARGE_WIDEN_MS` = 60 s) to a minimum visible width before sorting and merging bands.
 - `paint` draws axes, shading, and grid with GDI (restoring DC state before deleting pens/brushes) and strokes antialiased lines via Direct2D (`dwrite::stroke`) with GDI fallback.
 
 ## Widget Watchdog
@@ -135,4 +136,4 @@
 
 ## Screenshot Renderer
 
-`crates/app/src/ui/screenshots.rs` contains `#[ignore]` helpers (`cargo test -p batterysight screenshots -- --ignored`) that render demo 192-DPI widget, hover card, and history chart bitmaps into `target/screenshots/` for `assets/screenshots/compose.py`, plus an env-gated real-history preview renderer (`BATTERYSIGHT_HISTORY`).
+`crates/app/src/ui/screenshots.rs` contains `#[ignore]` helpers (`cargo test -p batterysight screenshots -- --ignored`) that render demo 192-DPI widget, hover card, and history chart bitmaps into `target/screenshots/` for `assets/screenshots/compose.py`, plus an env-gated real-history preview renderer (`chart_previews`, `BATTERYSIGHT_HISTORY`, covering `24h`, `7d`, and `30d`).

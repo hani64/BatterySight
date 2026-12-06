@@ -1,6 +1,6 @@
 # Device Catalog
 
-All built-in device definitions live in TOML files under `crates/core/catalog/` and are embedded and parsed by `crates/core/src/catalog.rs` (`BUILTIN_SOURCES`, `Catalog::builtin`). Every catalog file is strictly data with zero `#` comments; protocol notes and evidence links belong here and in each entry's `source` field.
+All built-in device definitions live in TOML files under `crates/core/catalog/` and are embedded and parsed by `crates/core/src/catalog.rs` (`BUILTIN_FILES`, `Catalog::builtin`). Every catalog file is strictly data with zero `#` comments; protocol notes and evidence links belong here and in each entry's `source` field.
 
 ## Entry Schema
 
@@ -8,18 +8,18 @@ Each `[[device]]` row declares:
 
 - `name`: Display name shown in the UI; overrides any name reported by the device itself.
 - `vid`: USB vendor ID (`u16`).
-- `pids` and/or `wpids`: Every entry requires at least one ID (`CatalogError::MissingIds`). USB `pids` and wireless `wpids` are separate namespaces:
+- `pids` and/or `wpids`: Every entry requires at least one ID (`CatalogError::NoIds`). USB `pids` and wireless `wpids` are separate namespaces:
   - `pids`: Direct USB product IDs (the device itself on cable, or a dedicated single-device dongle/base station).
   - `wpids`: Wireless product IDs reported by a receiver for a paired slot; a receiver's own USB PID never identifies paired devices.
 - `kind`: `mouse`, `keyboard`, `headset`, `speaker`, `controller`, or `other`.
 - `engine`: Protocol engine (`hidpp`, `steelseries`, `hyperx`, `rapoo`, `sonix`).
 - `status`: `hardware-tested`, `source-verified`, or `community-tested`. `generic` is rejected in catalog files (`parse_status`) because it is runtime-only for uncataloged family matches.
-- `source`: Mandatory non-empty verification evidence (`CatalogError::MissingSource`).
-- `receive` / `send`: Optional `CollectionSelector` tables (`usage_page`, `usage`, `interface`, `input_len`, `output_len`, `feature_len`, `product_contains`). All specified fields must match the same HID top-level collection. `product_contains` is an ASCII case-insensitive substring of the OS-cached PnP product name (never a HID string request).
+- `source`: Mandatory non-empty verification evidence (`CatalogError::EmptySource`).
+- `receive` / `send`: Optional `CollectionSelector` tables (`usage_page`, `usage`, `interface`, `input_len`, `output_len`, `feature_len`, `product`). All specified fields must match the same HID top-level collection. `product` is an ASCII case-insensitive substring of the OS-cached PnP product name (never a HID string request).
 - Engine-specific fields:
   - `quirks`: `voltage_curve` (named curve in `crates/core/src/engines/hidpp/curves.rs`), `query_wakes` (query wakes device, so only observed activity justifies one), `no_in_use_push` (reports battery only at power on/off, so read on observed audio activity with a 5-minute floor and 10-minute default).
-  - `rapoo`: `RapooSpec` input status format and optional known wired PID.
-  - `steelseries`: `SteelSeriesReport` layout, battery scale, and report ID.
+  - `rapoo`: `RapooConfig` input status format (`RapooReport`) and optional known wired PID (`wired_pid`).
+  - `steelseries`: `SteelseriesReport` layout, battery scale, and report ID.
   - `hyperx`: `HyperxReport` exact control report format.
 
 `[[family]]` entries grant engine coverage for all devices of a vendor (`vid`) without a specific `[[device]]` entry (currently Logitech HID++ only).
@@ -53,7 +53,7 @@ Each `[[device]]` row declares:
 ### Pulsar (`crates/core/catalog/pulsar.toml`)
 
 - SONiX control uses `MI_03` / `FFFF:0001` (64 wire bytes plus Windows' report ID slot = 65 bytes).
-- Fusion2 events use `MI_01` / Input Report ID `05`. Because no fixed Windows RX usage or length is published, the engine inspects cached HID descriptor capabilities (`has_input_report_5`) for Report ID `05`.
+- Fusion2 events use `MI_01` / Input Report ID `05`. Because no fixed Windows RX usage or length is published, the engine inspects cached HID descriptor capabilities (`Collection::input_report_05`) for Report ID `05`.
 - Cable PIDs and other `3710` protocols are intentionally not admitted.
 
 ### Rapoo (`crates/core/catalog/rapoo.toml`)

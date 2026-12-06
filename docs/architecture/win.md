@@ -19,10 +19,10 @@
 
 `crates/win/src/reactor.rs` multiplexes overlapped HID I/O and cross-thread `Poster` events on a single I/O Completion Port:
 
-- Each opened handle gets a unique generation completion key (`>= FIRST_HANDLE_KEY`); `KEY_POSTED` delivers cross-thread `OsEvent`s via a leaked `Box<OsEvent>` in the `OVERLAPPED` slot.
+- Each opened handle gets a unique generation completion key (`>= FIRST_IO_KEY`); `KEY_POSTED` delivers cross-thread `OsEvent`s via a leaked `Box<OsEvent>` in the `OVERLAPPED` slot.
 - `Reactor::open` refuses exclusive mouse/keyboard collections and arms input reads only for receive collections.
 - `Reactor::write` zero-pads output reports to the collection's output length and reports immediate or deferred errors as `OsEvent::WriteFailed`.
-- `Reactor::feature_get` / `feature_set` submit one correlated feature control at a time per command handle with an absolute monotonic deadline (`clock_ms` via `GetTickCount64`). Overdue operations are cancelled with `CancelIoEx`, keeping their slot occupied until the completion packet dequeues. For unnumbered reports, the returned transfer length excludes Windows' synthetic report ID byte.
+- `Reactor::feature` / `Reactor::feature_set` submit one correlated feature control at a time per command handle with an absolute monotonic deadline (`clock_ms` via `GetTickCount64`). Overdue operations are cancelled with `CancelIoEx`, keeping their slot occupied until the completion packet dequeues. For unnumbered reports, the returned transfer length excludes Windows' synthetic report ID byte.
 - `Reactor::close_group` cancels and closes handles while retiring their keys so late completion packets only free their `Op` allocations without emitting events.
 - `Reactor::drop` cancels and drains all pending I/O and frees queued posted events before closing the port; surviving `Poster`s see port `0` under the RwLock and drop events safely.
 
@@ -31,27 +31,27 @@
 `crates/win/src/hid_enum.rs` enumerates HID top-level collections without waking or querying devices:
 
 - Lists interface paths via `CM_Get_Device_Interface_List_SizeW` / `CM_Get_Device_Interface_ListW` (retrying if the list grows between calls).
-- Opens each interface with `dwDesiredAccess = 0` and shared read/write solely to read `HidD_GetAttributes` and `HidD_GetPreparsedData` / `HidP_GetCaps` (served locally by the HID class driver). Also checks cached input button/value caps for Report ID `05` (`has_input_report_5`) for Pulsar SONiX `MI_01` detection.
-- Reads `ContainerId` (`DEVPKEY_Device_ContainerId`, ignoring the shared non-removable system container `{00000000-0000-0000-FFFF-FFFFFFFFFFFF}`), PnP `MI_xx` interface number (from the hardware segment only), and cached PnP bus-reported product name (`DEVPKEY_Device_BusReportedDeviceDesc`, checking parent within the same container boundary).
-- Groups interfaces by `(vid, pid, container)` (`group_interfaces`), joining container-less siblings via `physical_key` (stripping `&colNN` and instance leaf suffix) only when siblings agree on one known container.
+- Opens each interface with `dwDesiredAccess = 0` and shared read/write solely to read `HidD_GetAttributes` and `HidD_GetPreparsedData` / `HidP_GetCaps` (served locally by the HID class driver). Also checks cached input button/value caps for Report ID `05` (`declares_input_05`) for Pulsar SONiX `MI_01` detection.
+- Reads `ContainerId` (`DEVPKEY_Device_ContainerId`, ignoring the shared non-removable system container `{00000000-0000-0000-FFFF-FFFFFFFFFFFF}`), PnP `MI_xx` interface number (`interface_number`, from the hardware segment only), and cached PnP bus-reported product name (`DEVPKEY_Device_BusReportedDeviceDesc` via `cached_product_name`, checking parent within the same container boundary).
+- Groups interfaces by `(vid, pid, container)` (`group`), joining container-less siblings via `physical_key` (stripping `&colNN` and instance leaf suffix) only when siblings agree on one known container.
 - `product_string` (`HidD_GetProductString`) is an explicit legacy device request reserved strictly for post-admission Logitech paths because it can block on disconnected Bluetooth devices.
 
 ## Overlapped HID I/O
 
-`crates/win/src/hid_io.rs` manages `OpenHandle` and `#[repr(C)] Op` allocations:
+`crates/win/src/hid_io.rs` manages overlapped handles (`OwnedHandle`) and `#[repr(C)] Op` allocations:
 
-- `is_exclusive_input` identifies system mouse (`0x01/0x02`) and keyboard (`0x01/0x06`) collections; `is_vendor_defined` accepts usage pages `0xFF00..=0xFFFF`.
-- `open_overlapped` opens NUL-terminated paths with `FILE_SHARE_READ | FILE_SHARE_WRITE` and `FILE_FLAG_OVERLAPPED`.
+- `is_exclusive` identifies system mouse (`0x01/0x02`) and keyboard (`0x01/0x06`) collections; `is_vendor` accepts usage pages `0xFF00..=0xFFFF`.
+- `open` opens NUL-terminated paths with `FILE_SHARE_READ | FILE_SHARE_WRITE` and `FILE_FLAG_OVERLAPPED`.
 - `Op` places `OVERLAPPED` as its first `#[repr(C)]` field so the pointer handed to `ReadFile`/`WriteFile`/`NtDeviceIoControlFile` (`IOCTL_HID_GET_FEATURE` / `IOCTL_HID_SET_FEATURE`) is also the `Box<Op>` pointer recovered in `Op::from_completion`.
-- `Op::feature` uses `NtDeviceIoControlFile` directly with `OVERLAPPED`'s leading two pointer-sized fields as `IO_STATUS_BLOCK` so `NT_ERROR` distinguishes fatal immediate failures from synchronous warnings (like `ERROR_MORE_DATA`) that still queue an IOCP packet.
+- `Op::start_feature` uses `NtDeviceIoControlFile` directly with `OVERLAPPED`'s leading two pointer-sized fields as `IO_STATUS_BLOCK` so `NT_ERROR` distinguishes fatal immediate failures from synchronous warnings (like `ERROR_MORE_DATA`) that still queue an IOCP packet.
 
 ## Audio Activity
 
 `crates/win/src/audio.rs` watches render endpoint sessions on a dedicated MTA thread:
 
 - `start` returns immediately (never blocking startup if the Windows Audio service is slow after logon); failures post `OsEvent::AudioUnavailable`.
-- Registers `IMMNotificationClient` on `IMMDeviceEnumerator`, `IAudioSessionNotification` on each active render endpoint's `IAudioSessionManager2`, and `IAudioSessionEvents` on each session. All COM callbacks run on audio-service threads and only forward enum messages (`Msg`) to the audio thread (`SessionHandle` is `Send` because both sides live in the MTA).
-- Tracks active session counts per PnP container (`DEVPKEY_Device_ContainerId` via `IPropertyStore`, freed with `PropVariantClear`) and posts `OsEvent::AudioActive` on `0 -> 1` and `1 -> 0` transitions.
+- Registers `IMMNotificationClient` on `IMMDeviceEnumerator`, `IAudioSessionNotification` on each active render endpoint's `IAudioSessionManager2`, and `IAudioSessionEvents` on each session. All COM callbacks run on audio-service threads and only forward enum messages (`Message`) to the audio thread (`Session` is `Send` because both sides live in the MTA).
+- Tracks active session counts per PnP container (`DEVPKEY_Device_ContainerId` via `endpoint_container` and `IPropertyStore`, freed with `PropVariantClear`) and posts `OsEvent::AudioActive` on `0 -> 1` and `1 -> 0` transitions.
 - `peak` is called on the device thread (also in MTA) to read the max `IAudioMeterInformation::GetPeakValue` across a container's active render endpoints.
 
 ## Interface and Radio Notifications
@@ -59,7 +59,7 @@
 `crates/win/src/notify.rs` registers Configuration Manager notifications (`Registration<T>`) whose thread-pool callbacks only post `OsEvent`s to the reactor:
 
 - HID interface filter (`GUID_DEVINTERFACE_HID`): posts `InterfaceArrived` / `InterfaceRemoved` (including NUL-terminated symbolic link extracted from `CM_NOTIFY_EVENT_DATA`).
-- Bluetooth radio interface filter + per-radio `CM_NOTIFY_FILTER_TYPE_DEVICEHANDLE` watches (enumerated via `BluetoothFindFirstRadio` / `BluetoothFindNextRadio`, never initiating inquiry): posts `BluetoothInterfaceChanged` and address-free `BluetoothLinkChanged` for ACL/LE HCI link events (ignoring SCO). On `CM_NOTIFY_ACTION_DEVICEQUERYREMOVE`, closes the watched radio handle immediately before returning.
+- Bluetooth radio interface filter + per-radio `CM_NOTIFY_FILTER_TYPE_DEVICEHANDLE` watches (enumerated via `BluetoothFindFirstRadio` / `BluetoothFindNextRadio`, never initiating inquiry): posts `OsEvent::BluetoothInterface` and address-free `OsEvent::BluetoothLink` for ACL/LE HCI link events (ignoring SCO). On `CM_NOTIFY_ACTION_DEVICEQUERYREMOVE`, closes the watched radio handle immediately before returning.
 - `Registration::drop` calls `CM_Unregister_Notification` (which waits for in-flight callbacks) before freeing the boxed context.
 
 ## Suspend and Resume
