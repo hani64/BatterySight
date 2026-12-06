@@ -26,6 +26,9 @@
   - Link-change notifications update presence only without altering the last battery reading's age or source.
   - A docked bud's reading belongs to its previous link, not the next one; on link-up without a sample, the engine waits for battery input before publishing.
   - `B7` charging enums are kept distinct from `B0` headset-battery status; unknown charge alone cannot establish presence.
+- **Base-station spare battery**:
+  - Station status (`B0`, `bytes[7]`) and `07 B7` pushes (`bytes[3]`) report the docked spare battery on the station's scale (`0..=8` steps for `Station06Steps`, `0..=100`% for `Station01Percent`, `0xFF` when no spare battery is docked).
+  - When docked, the spare battery is registered separately as `steelseries:<pid>:spare` (`"{entry.name} (Spare)"`, `DeviceKind::Other`, `Via::Usb`, `Charge::Unknown`), independent of the headset's wireless link state; when `0xFF` is observed, it is unregistered (`Action::Unregister`).
 
 ## HyperX
 

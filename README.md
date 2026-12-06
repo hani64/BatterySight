@@ -66,7 +66,7 @@
 | SteelSeries Arctis Nova 3P, 3X Wireless | Dongle, 1038: 2269, 226D | As Nova 7 |
 | SteelSeries Arctis 7+ family | Dongle, 1038: 220E, 2212, 2216, 2236 | As Nova 7 |
 | SteelSeries Arctis GameBuds | Dongle, 1038: 230A | As Nova 7; the lower bud's level, no charging state |
-| SteelSeries Arctis Nova Pro Wireless | Base station, 1038: 12E0, 12E5, 225D | Headset reports; asked 5 s after the station is found, on resume, "Refresh now", once on relink. Spare battery not shown |
+| SteelSeries Arctis Nova Pro Wireless | Base station, 1038: 12E0, 12E5, 225D | Headset reports; asked 5 s after the station is found, on resume, "Refresh now", once on relink. Also shows the base station's spare battery when docked (no charging state) |
 | SteelSeries Arctis Nova Pro Omni | Base station, 1038: 2290 | As Nova Pro Wireless |
 | SteelSeries Arctis Nova Elite | Base station, 1038: 2244, 2246, 2270 | As Nova Pro Wireless |
 | HyperX Cloud III Wireless | Dongle, 03F0: 05B7, 0C9D, 0FCC | Headset reports; asked only when found, on resume, "Refresh now" (never during use: it would reset its auto power-off) |
