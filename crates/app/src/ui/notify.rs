@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use batterysight_core::model::DeviceKey;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{HICON, KillTimer, SetTimer};
 
@@ -17,10 +18,18 @@ const TEMP_TIP: &str = "BatterySight";
 
 static TEMP_SHOWN: AtomicBool = AtomicBool::new(false);
 
+struct TempIcon {
+    icon: HICON,
+    key: Option<DeviceKey>,
+    text: Option<String>,
+    tip: String,
+    light: bool,
+}
+
 pub struct Notifier {
     shell: NotifyArea,
 
-    temp: Option<HICON>,
+    temp: Option<TempIcon>,
 }
 
 impl Notifier {
@@ -82,7 +91,7 @@ fn text(alerts: &[Alert]) -> String {
 }
 
 fn show(
-    temp: &mut Option<HICON>,
+    temp: &mut Option<TempIcon>,
     shell: &mut impl Shell,
     text: &str,
     on: Option<u32>,
@@ -92,27 +101,58 @@ fn show(
     if on.is_some_and(|id| shell.balloon(id, TITLE, text)) {
         return false;
     }
-    if temp.is_none() {
-        let Some(icon) = shell.render(view, light) else {
-            return false;
-        };
-        let tip = view.map_or(TEMP_TIP, |v| v.tooltip.as_str());
-        if !shell.notify(Action::Add, TEMP_ICON_ID, Some((icon, tip))) {
-            shell.notify(Action::Delete, TEMP_ICON_ID, None);
-            shell.destroy(icon);
-            return false;
+    let tip = view.map_or(TEMP_TIP, |v| v.tooltip.as_str());
+    let key = view.map(|v| v.key.clone());
+    let view_text = view.map(|v| v.text.clone());
+    match temp {
+        None => {
+            let Some(icon) = shell.render(view, light) else {
+                return false;
+            };
+            if !shell.notify(Action::Add, TEMP_ICON_ID, Some((icon, tip))) {
+                shell.notify(Action::Delete, TEMP_ICON_ID, None);
+                shell.destroy(icon);
+                return false;
+            }
+            *temp = Some(TempIcon {
+                icon,
+                key,
+                text: view_text,
+                tip: tip.to_owned(),
+                light,
+            });
         }
-        *temp = Some(icon);
+        Some(existing)
+            if existing.key != key
+                || existing.text != view_text
+                || existing.tip != tip
+                || existing.light != light =>
+        {
+            if let Some(icon) = shell.render(view, light) {
+                if shell.notify(Action::Modify, TEMP_ICON_ID, Some((icon, tip))) {
+                    let old = existing.icon;
+                    existing.icon = icon;
+                    existing.key = key;
+                    existing.text = view_text;
+                    existing.tip = tip.to_owned();
+                    existing.light = light;
+                    shell.destroy(old);
+                } else {
+                    shell.destroy(icon);
+                }
+            }
+        }
+        Some(_) => {}
     }
 
     shell.balloon(TEMP_ICON_ID, TITLE, text);
     true
 }
 
-fn remove(temp: &mut Option<HICON>, shell: &mut impl Shell) {
-    if let Some(icon) = temp.take() {
+fn remove(temp: &mut Option<TempIcon>, shell: &mut impl Shell) {
+    if let Some(existing) = temp.take() {
         shell.notify(Action::Delete, TEMP_ICON_ID, None);
-        shell.destroy(icon);
+        shell.destroy(existing.icon);
     }
 }
 
@@ -225,6 +265,45 @@ mod tests {
             ]
         );
         assert_eq!(shell.destroyed, [1]);
+        assert!(temp.is_none());
+    }
+
+    #[test]
+    fn temporary_icon_updates_when_alert_device_changes() {
+        let mut shell = FakeShell::default();
+        let mut temp = None;
+        let mouse = keyed("Mouse", "10%");
+        let headset = keyed("Headset", "15%");
+        assert!(show(
+            &mut temp,
+            &mut shell,
+            "Mouse is at 10 %",
+            None,
+            Some(&mouse),
+            false
+        ));
+        assert!(show(
+            &mut temp,
+            &mut shell,
+            "Headset is at 15 %",
+            None,
+            Some(&headset),
+            false
+        ));
+        assert_eq!(
+            shell.calls,
+            [
+                (Action::Add, TEMP_ICON_ID, Some("Mouse — 10%".to_owned())),
+                (
+                    Action::Modify,
+                    TEMP_ICON_ID,
+                    Some("Headset — 15%".to_owned()),
+                ),
+            ]
+        );
+        assert_eq!(shell.destroyed, [1]);
+        remove(&mut temp, &mut shell);
+        assert_eq!(shell.destroyed, [1, 2]);
         assert!(temp.is_none());
     }
 }
