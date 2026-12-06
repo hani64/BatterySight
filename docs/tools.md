@@ -32,12 +32,12 @@
 ## Docs & Comment Policy Checker
 
 - **`.github/scripts/check_docs_policy.py`**:
-  - Zero-dependency Python 3 script run by CI (`policy` job in `.github/workflows/ci.yml`) and locally (`python .github/scripts/check_docs_policy.py`).
+  - Python 3 script using `markdown-it-py` (hash-pinned in `.github/scripts/requirements.txt`), run by CI (`policy` job in `.github/workflows/ci.yml`) and locally (`pip install --require-hashes --only-binary=:all: --no-deps -r .github/scripts/requirements.txt && python .github/scripts/check_docs_policy.py`).
   - Enforces:
     1. Zero comments in all Rust files (`crates/**/*.rs`, including `//`, `///`, `//!`, `/* ... */`, and `#[doc = ...]` / `#![doc = ...]`).
     2. Zero `#` comments in catalog files (`crates/core/catalog/*.toml`).
     3. Zero comments (and no standalone docstring comments) in repository Python scripts (`assets/**/*.py`, `.github/scripts/*.py`) and `crates/app/batterysight.rc`.
-    4. Relative inline Markdown links (including nested brackets and optional titles) and single-line reference link definitions (excluding footnote definitions and code blocks/spans, including `/`-prefixed repository-root paths) and `#heading` anchors across `README.md`, `AGENTS.md`, `CONTRIBUTING.md`, `SECURITY.md`, and `docs/**/*.md` stay within the repository checkout and resolve to existing files and headings.
+    4. Relative CommonMark links (inline, image, and reference-style, excluding `[^...]` footnotes, code blocks/spans, and HTML blocks, including `/`-prefixed repository-root paths) and `#heading` anchors (ATX and setext) across `README.md`, `AGENTS.md`, `CONTRIBUTING.md`, `SECURITY.md`, and `docs/**/*.md` stay within the repository checkout and resolve to existing files and headings.
     5. `docs/README.md` links every `.md` file in `docs/`.
     6. Every `.rs` file under `crates/` is referenced in `docs/`.
     7. Every `.rs` file containing `unsafe` is documented in [`docs/safety.md`](safety.md).

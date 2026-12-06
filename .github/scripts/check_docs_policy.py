@@ -5,7 +5,18 @@ import io
 import re
 import sys
 import tokenize
+import urllib.parse
 from pathlib import Path
+
+try:
+    from markdown_it import MarkdownIt
+    from markdown_it.token import Token
+except ImportError as exc:
+    raise SystemExit(
+        "markdown-it-py is required; install with: "
+        "pip install --require-hashes --only-binary=:all: --no-deps "
+        "-r .github/scripts/requirements.txt"
+    ) from exc
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -211,281 +222,95 @@ def find_rc_comments(text: str) -> list[tuple[int, str]]:
 
 
 def heading_slug(title: str) -> str:
-    cleaned = re.sub(r"`([^`]*)`", r"\1", title)
-    cleaned = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", cleaned)
-    cleaned = cleaned.strip().lower()
+    cleaned = title.strip().lower()
     cleaned = re.sub(r"[^\w\s-]", "", cleaned)
     cleaned = re.sub(r"\s", "-", cleaned)
     return cleaned
 
 
-def parse_link_destination(raw: str) -> str:
-    text = raw.strip()
-    if not text:
-        return ""
-    if text.startswith("<"):
-        end = text.find(">")
-        if end != -1:
-            return text[1:end].strip()
-    return text.split(None, 1)[0]
+def strip_footnote_refs(state: object) -> None:
+    env = getattr(state, "env", None)
+    if not isinstance(env, dict):
+        return
+    refs = env.get("references")
+    if isinstance(refs, dict):
+        for key in [k for k in refs if k.startswith("^")]:
+            del refs[key]
 
 
-def find_closing_backticks(line: str, start: int, ticks: int) -> int:
-    i = start
-    n = len(line)
-    while i < n:
-        if line[i] == "`":
-            run = 1
-            while i + run < n and line[i + run] == "`":
-                run += 1
-            if run == ticks:
-                return i
-            i += run
-            continue
-        i += 1
-    return -1
+def make_markdown_parser() -> MarkdownIt:
+    md = MarkdownIt("commonmark")
+    md.core.ruler.before("inline", "strip_footnote_refs", strip_footnote_refs)
+    return md
 
 
-def extract_inline_links(line: str) -> list[str]:
-    out: list[str] = []
-    i = 0
-    n = len(line)
-    while i < n:
-        if line[i] == "`":
-            ticks = 1
-            while i + ticks < n and line[i + ticks] == "`":
-                ticks += 1
-            close = find_closing_backticks(line, i + ticks, ticks)
-            if close == -1:
-                i += ticks
-                continue
-            i = close + ticks
-            continue
-        if line[i] == "\\":
-            i += 2
-            continue
-        if line[i] == "]":
-            if i + 1 < n and line[i + 1] == "(":
-                j = i + 2
-                depth = 1
-                while j < n and depth > 0:
-                    if line[j] == "\\":
-                        j += 2
-                        continue
-                    if line[j] == "(":
-                        depth += 1
-                    elif line[j] == ")":
-                        depth -= 1
-                        if depth == 0:
-                            break
-                    j += 1
-                if depth == 0:
-                    out.append(line[i + 2 : j])
-                    i = j + 1
-                    continue
-        i += 1
+def inline_plain_text(tokens: list[Token]) -> str:
+    parts: list[str] = []
+    for tok in tokens:
+        if tok.type in ("text", "code_inline"):
+            parts.append(tok.content)
+        elif tok.type in ("softbreak", "hardbreak"):
+            parts.append(" ")
+        elif tok.children:
+            parts.append(inline_plain_text(tok.children))
+    return "".join(parts)
+
+
+def collect_inline_targets(tokens: list[Token], lineno: int) -> list[tuple[int, str, bool]]:
+    out: list[tuple[int, str, bool]] = []
+    for tok in tokens:
+        if tok.type == "link_open":
+            href = tok.attrGet("href")
+            if isinstance(href, str):
+                out.append((lineno, href, True))
+        elif tok.type == "image":
+            src = tok.attrGet("src")
+            if isinstance(src, str):
+                out.append((lineno, src, False))
+        if tok.children:
+            out.extend(collect_inline_targets(tok.children, lineno))
     return out
 
 
-def markdown_anchors(text: str) -> set[str]:
+def parse_markdown(
+    md: MarkdownIt, text: str
+) -> tuple[set[str], list[tuple[int, str, bool]]]:
+    env: dict[str, object] = {}
+    tokens = md.parse(text, env)
     anchors: set[str] = set()
     counts: dict[str, int] = {}
-    for _, raw_line in strip_code_blocks(text):
-        m = re.match(r"^ {0,3}#{1,6}[ \t]+(.+?)\s*$", raw_line)
-        if m:
-            base = heading_slug(m.group(1))
-            count = counts.get(base, 0)
-            counts[base] = count + 1
-            anchors.add(base if count == 0 else f"{base}-{count}")
-    return anchors
-
-
-def leading_columns(line: str) -> tuple[int, int]:
-    cols = 0
-    idx = 0
-    for ch in line:
-        if ch == " ":
-            cols += 1
-            idx += 1
-        elif ch == "\t":
-            cols += 4 - (cols % 4)
-            idx += 1
-        else:
-            break
-    return cols, idx
-
-
-def strip_code_blocks(text: str) -> list[tuple[int, str]]:
-    out: list[tuple[int, str]] = []
-    fence_char: str | None = None
-    fence_len = 0
-    fence_base = 0
-    in_indented = False
-    indented_col = 4
-    can_start_indented = True
-    in_paragraph = False
-    pending_empty = False
-    list_cols: list[int] = []
-    open_re = re.compile(r"^(`{3,}|~{3,})")
-    heading_re = re.compile(r"^#{1,6}(?:[ \t]|$)")
-    setext_re = re.compile(r"^(?:=+|-+)[ \t]*$")
-    thematic_re = re.compile(r"^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$")
-    list_re = re.compile(r"^(?:([-+*])|(\d{1,9})([.)]))(?:[ \t]+|$)")
-
-    def opens_fence(col: int, base: int, s: str) -> re.Match[str] | None:
-        if col - base > 3:
-            return None
-        m = open_re.match(s)
-        if m and (m.group(1)[0] == "~" or "`" not in s[m.end() :]):
-            return m
-        return None
-
-    for idx, line in enumerate(text.splitlines(), 1):
-        indent, pos = leading_columns(line)
-        rest = line[pos:]
-        if fence_char is not None:
-            if rest and indent < fence_base:
-                fence_char = None
-                fence_len = 0
-                can_start_indented = True
-                in_paragraph = False
-            else:
-                if indent <= fence_base + 3:
-                    trimmed = rest.rstrip(" \t")
-                    if len(trimmed) >= fence_len and set(trimmed) == {fence_char}:
-                        fence_char = None
-                        fence_len = 0
-                        can_start_indented = True
-                        in_paragraph = False
+    targets: list[tuple[int, str, bool]] = []
+    for i, tok in enumerate(tokens):
+        if tok.type == "heading_open" and i + 1 < len(tokens):
+            nxt = tokens[i + 1]
+            if nxt.type == "inline":
+                title = (
+                    inline_plain_text(nxt.children)
+                    if nxt.children
+                    else nxt.content
+                )
+                base = heading_slug(title)
+                count = counts.get(base, 0)
+                counts[base] = count + 1
+                anchors.add(base if count == 0 else f"{base}-{count}")
+        elif tok.type == "inline" and tok.children:
+            lineno = (tok.map[0] + 1) if tok.map else 1
+            targets.extend(collect_inline_targets(tok.children, lineno))
+    refs = env.get("references")
+    if isinstance(refs, dict):
+        for ref in refs.values():
+            if not isinstance(ref, dict):
                 continue
-        if not rest:
-            if pending_empty and list_cols:
-                list_cols.pop()
-            pending_empty = False
-            can_start_indented = True
-            in_paragraph = False
-            continue
-        pending_empty = False
-        if in_indented:
-            if indent >= indented_col:
-                continue
-            in_indented = False
-        if in_paragraph and list_cols and indent < list_cols[-1]:
-            outer_base = 0
-            for c in list_cols:
-                if indent < c:
-                    break
-                outer_base = c
-            starts_block = indent - outer_base <= 3 and (
-                opens_fence(indent, outer_base, rest) is not None
-                or bool(heading_re.match(rest))
-                or bool(thematic_re.match(rest))
-                or bool(list_re.match(rest))
-                or rest.startswith(">")
+            href = ref.get("href")
+            ref_map = ref.get("map")
+            lineno = (
+                ref_map[0] + 1
+                if isinstance(ref_map, list) and ref_map
+                else 1
             )
-            if not starts_block:
-                out.append((idx, line))
-                can_start_indented = False
-                continue
-        popped_any = False
-        while list_cols and indent < list_cols[-1]:
-            list_cols.pop()
-            popped_any = True
-        base_col = list_cols[-1] if list_cols else 0
-        if can_start_indented and indent - base_col >= 4:
-            in_indented = True
-            indented_col = base_col + 4
-            in_paragraph = False
-            continue
-        m = opens_fence(indent, base_col, rest)
-        if m is not None:
-            marker = m.group(1)
-            fence_char = marker[0]
-            fence_len = len(marker)
-            fence_base = base_col
-            can_start_indented = False
-            in_paragraph = False
-            continue
-        if in_paragraph and not popped_any and indent - base_col <= 3 and setext_re.match(rest):
-            out.append((idx, line))
-            can_start_indented = True
-            in_paragraph = False
-            continue
-        out.append((idx, line))
-        cur_col = indent
-        cur_rest = rest
-        matched_list = False
-        interrupting = in_paragraph and not popped_any
-        while cur_col - base_col <= 3:
-            if thematic_re.match(cur_rest):
-                break
-            lm = list_re.match(cur_rest)
-            if not lm:
-                break
-            marker_text = lm.group(0).rstrip(" \t")
-            ws_text = lm.group(0)[len(marker_text) :]
-            is_empty = not ws_text or lm.end() == len(cur_rest)
-            digits = lm.group(2)
-            if interrupting:
-                if is_empty:
-                    break
-                if digits is not None and int(digits) != 1:
-                    break
-            matched_list = True
-            interrupting = False
-            after_marker = cur_col + len(marker_text)
-            if is_empty:
-                content_col = after_marker + 1
-                list_cols.append(content_col)
-                base_col = content_col
-                pending_empty = True
-                cur_rest = ""
-                break
-            ws_col = after_marker
-            for ch in ws_text:
-                if ch == " ":
-                    ws_col += 1
-                else:
-                    ws_col += 4 - (ws_col % 4)
-            ws_width = ws_col - after_marker
-            if ws_width >= 5:
-                content_col = after_marker + 1
-                list_cols.append(content_col)
-                base_col = content_col
-                out.pop()
-                in_indented = True
-                indented_col = content_col + 4
-                cur_rest = ""
-                break
-            content_col = ws_col
-            list_cols.append(content_col)
-            base_col = content_col
-            cur_col = content_col
-            cur_rest = cur_rest[lm.end() :]
-        if matched_list and not in_indented and cur_rest:
-            m = opens_fence(cur_col, base_col, cur_rest)
-            if m is not None:
-                marker = m.group(1)
-                out.pop()
-                fence_char = marker[0]
-                fence_len = len(marker)
-                fence_base = base_col
-                can_start_indented = False
-                in_paragraph = False
-                continue
-        if in_indented:
-            can_start_indented = False
-            in_paragraph = False
-        elif matched_list and not cur_rest:
-            can_start_indented = True
-            in_paragraph = False
-        else:
-            block_boundary = cur_col - base_col <= 3 and bool(
-                heading_re.match(cur_rest) or thematic_re.match(cur_rest)
-            )
-            can_start_indented = block_boundary
-            in_paragraph = not block_boundary
-    return out
+            if isinstance(href, str):
+                targets.append((lineno, href, False))
+    return anchors, targets
 
 
 def main() -> int:
@@ -535,30 +360,42 @@ def main() -> int:
         if (ROOT / name).exists()
     ]
     all_md = root_md + doc_files
-    anchor_cache = {
-        p.resolve(): markdown_anchors(p.read_text(encoding="utf-8"))
+    md = make_markdown_parser()
+    parsed_md = {
+        p.resolve(): parse_markdown(md, p.read_text(encoding="utf-8"))
         for p in all_md
     }
+    anchor_cache = {path: anchors for path, (anchors, _) in parsed_md.items()}
 
     root_resolved = ROOT.resolve()
-    ref_def_re = re.compile(r"^ {0,3}\[(?!\^)[^\]]+\]:\s*(.+?)\s*$")
-
     docs_index = docs_dir / "README.md"
     indexed_targets: set[Path] = set()
 
-    def check_target(md_path: Path, rel: str, lineno: int, raw_target: str) -> None:
-        target = parse_link_destination(raw_target)
-        if not target or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target):
+    def check_target(
+        md_path: Path,
+        rel: str,
+        lineno: int,
+        raw_target: str,
+        count_for_index: bool,
+    ) -> None:
+        target = raw_target.strip()
+        if (
+            not target
+            or target.startswith("//")
+            or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target)
+        ):
             return
         if target.startswith("#"):
-            anchor = target[1:]
+            anchor = urllib.parse.unquote(target[1:])
             if anchor not in anchor_cache[md_path.resolve()]:
                 errors.append(f"{rel}:{lineno}: broken anchor #{anchor}")
             return
         if "#" in target:
             file_part, anchor = target.split("#", 1)
+            anchor = urllib.parse.unquote(anchor)
         else:
             file_part, anchor = target, None
+        file_part = urllib.parse.unquote(file_part)
         if file_part.startswith("/"):
             resolved = (root_resolved / file_part.lstrip("/")).resolve()
         else:
@@ -569,25 +406,21 @@ def main() -> int:
         if not resolved.exists():
             errors.append(f"{rel}:{lineno}: broken link {target}")
             return
-        if md_path.resolve() == docs_index.resolve():
+        if count_for_index and md_path.resolve() == docs_index.resolve():
             indexed_targets.add(resolved)
         if anchor is not None and resolved.suffix.lower() == ".md":
             anchors = anchor_cache.setdefault(
-                resolved, markdown_anchors(resolved.read_text(encoding="utf-8"))
+                resolved,
+                parse_markdown(md, resolved.read_text(encoding="utf-8"))[0],
             )
             if anchor not in anchors:
                 errors.append(f"{rel}:{lineno}: broken anchor {target}")
 
     for md_path in all_md:
         rel = md_path.relative_to(ROOT).as_posix()
-        text = md_path.read_text(encoding="utf-8")
-        for lineno, line in strip_code_blocks(text):
-            ref_match = ref_def_re.match(line)
-            if ref_match:
-                check_target(md_path, rel, lineno, ref_match.group(1))
-                continue
-            for raw_target in extract_inline_links(line):
-                check_target(md_path, rel, lineno, raw_target)
+        _, targets = parsed_md[md_path.resolve()]
+        for lineno, raw_target, count_for_index in targets:
+            check_target(md_path, rel, lineno, raw_target, count_for_index)
 
     if not docs_index.exists():
         errors.append("docs/README.md: missing documentation index")

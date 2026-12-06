@@ -122,7 +122,7 @@ cargo test --workspace --locked
 python .github/scripts/check_docs_policy.py
 ```
 
-With [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) installed, `cargo deny check bans sources advisories` runs the dependency checks too. The toolchain is pinned in `rust-toolchain.toml`.
+With [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) installed, `cargo deny check bans sources advisories` runs the dependency checks too. Install the docs-policy script's Markdown parser with `pip install --require-hashes --only-binary=:all: --no-deps -r .github/scripts/requirements.txt`. The toolchain is pinned in `rust-toolchain.toml`.
 
 ## Building
 
