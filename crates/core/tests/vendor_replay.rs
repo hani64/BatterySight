@@ -4830,4 +4830,123 @@ fn corsair_bragi_headset_hw_get_push_and_offline_replay() {
         [HubOutput::StateChanged]
     );
     assert_eq!(audio_hub.snapshot()[0].level, Some(Level::Percent(97)));
+
+    let cable_xt = HidGroup {
+        id: GroupId(16),
+        collections: vec![Collection {
+            id: CMD,
+            vid: 0x1B1C,
+            pid: 0x0A62,
+            usage_page: 0xFF42,
+            usage: 0x0001,
+            interface: Some(3),
+            input_len: 64,
+            input_report_05: None,
+            output_len: 64,
+            feature_len: 0,
+            product: "Corsair Virtuoso RGB Wireless XT".to_string(),
+        }],
+    };
+    let mut cable_hub = Hub::new(Catalog::builtin(), Policy::default());
+    assert!(
+        cable_hub
+            .handle(HubInput::GroupArrived(cable_xt), 0)
+            .is_empty()
+    );
+    let mut direct_charge = vec![0u8; 64];
+    direct_charge[..4].copy_from_slice(&[0x02, 0x08, 0x02, 0x10]);
+    let mut direct_batt = vec![0u8; 64];
+    direct_batt[..4].copy_from_slice(&[0x02, 0x08, 0x02, 0x0F]);
+    assert_eq!(
+        cable_hub.handle(HubInput::Tick, 100),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: direct_charge.clone(),
+            deadline: None,
+            set_id: None,
+        }]
+    );
+    let mut direct_chg_reply = vec![0u8; 64];
+    direct_chg_reply[..5].copy_from_slice(&[0x01, 0x00, 0x02, 0x00, 0x01]);
+    assert_eq!(
+        cable_hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: direct_chg_reply,
+            },
+            110,
+        ),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: direct_batt.clone(),
+            deadline: None,
+            set_id: None,
+        }]
+    );
+    let mut direct_batt_reply = vec![0u8; 64];
+    direct_batt_reply[..6].copy_from_slice(&[0x01, 0x00, 0x02, 0x00, 0x20, 0x03]);
+    assert_eq!(
+        cable_hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: direct_batt_reply,
+            },
+            120,
+        ),
+        [HubOutput::StateChanged]
+    );
+    assert_eq!(cable_hub.snapshot()[0].via, Via::Usb);
+    assert_eq!(cable_hub.snapshot()[0].level, Some(Level::Percent(80)));
+    assert_eq!(cable_hub.snapshot()[0].charge, Charge::Charging);
+
+    assert_eq!(
+        cable_hub.handle(HubInput::RefreshNow, 5_000),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: direct_charge,
+            deadline: None,
+            set_id: None,
+        }]
+    );
+    assert!(cable_hub.handle(HubInput::RefreshNow, 5_010).is_empty());
+
+    let mut direct_discharging = vec![0u8; 64];
+    direct_discharging[..5].copy_from_slice(&[0x01, 0x00, 0x02, 0x00, 0x02]);
+    assert_eq!(
+        cable_hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: direct_discharging,
+            },
+            5_020,
+        ),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: direct_batt,
+            deadline: None,
+            set_id: None,
+        }]
+    );
+    let mut direct_batt_90 = vec![0u8; 64];
+    direct_batt_90[..6].copy_from_slice(&[0x01, 0x00, 0x02, 0x00, 0x84, 0x03]);
+    assert_eq!(
+        cable_hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: direct_batt_90,
+            },
+            5_030,
+        ),
+        [HubOutput::StateChanged]
+    );
+    assert_eq!(cable_hub.snapshot()[0].level, Some(Level::Percent(90)));
+    assert_eq!(cable_hub.snapshot()[0].charge, Charge::Discharging);
 }
