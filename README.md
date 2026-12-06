@@ -84,7 +84,7 @@
 | Compx 17-byte wireless mice (Pulsar X2 V2/X2H/X2A/Xlite V3/X2 CrazyLight, Kysona M600, VXE Dragonfly R1 Pro, ATK VXE R1 SE+/A9 Ultimate, LAMZU Atlantis Mini 4K, Hitscan Hyperlight, Redragon M991, Scyrox V6/V8, Cougar) | Receiver/cable, 3554/3710/373B/3770 (`compx.toml`) | Dongle-local online check (`08 03`) before battery read (`08 04`) when found, on resume, "Refresh now", and on unsolicited `08 0A ... 40` power events (min 1 min gap) |
 | Sony PULSE 3D Wireless Headset | Dongle, 054C: 0D5E | Never asked: listens to unsolicited 8-byte `0xB0` status reports on `FF01:0020` (percentage in steps of 10, charging hides level until off charger) |
 | Sony INZONE H5, INZONE H9 II | Dongle, 054C: 0EBF, 0FA8 | Vendor HCI battery notifications on `FF04`; asked once when found, on resume, "Refresh now", and on 2.4 GHz link-up |
-| VGN / ATK / VXE Evision keyboards (S87, Z87, V75X, V98Pro, S99, N75 Pro, VXE75) | Receiver/cable, 373B: 1028/1029, 1012/1013; 320F: 5088/5055 (`evision.toml`) | Asked on `FF1C:0092` report `04` cmd `1A` when found (and on resume or "Refresh now" until first seen; `0xFF` reply marks asleep; idle keyboards are never woken by queries) |
+| VGN / ATK / VXE Evision keyboards (S87, Z87, V75X, V98Pro, S99, N75 Pro, VXE75) | Receiver/cable, 373B: 1028/1029, 1012/1013; 320F: 5088/5055 (`evision.toml`) | Asked on `FF1C:0092` report `04` cmd `1A` when found (retried on resume or "Refresh now" until first seen unless `0xFF` reports asleep; idle keyboards are never woken by queries) |
 
 </details>
 

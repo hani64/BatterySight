@@ -3483,4 +3483,95 @@ fn evision1a_vgn_and_atk_keyboards_query_sleep_and_product_gate() {
         hub.select_group(&unknown_320f, |_, _| Some(false))
             .is_none()
     );
+
+    let vgn_group = HidGroup {
+        id: GroupId(10),
+        collections: vec![Collection {
+            id: RX,
+            vid: 0x373B,
+            pid: 0x1028,
+            usage_page: 0xFF1C,
+            usage: 0x0092,
+            interface: Some(1),
+            input_len: 64,
+            input_report_05: None,
+            output_len: 64,
+            feature_len: 0,
+            product: "VGN S87".to_string(),
+        }],
+    };
+    let mut expected_vgn = vec![0u8; 64];
+    expected_vgn[..5].copy_from_slice(&[0x04, 0x00, 0x00, 0x1A, 0x06]);
+
+    let mut settle_hub = Hub::new(Catalog::builtin(), Policy::default());
+    assert!(
+        settle_hub
+            .handle(HubInput::GroupArrived(vgn_group.clone()), 0)
+            .is_empty()
+    );
+    let mut early_asleep = vec![0u8; 64];
+    early_asleep[0] = 0x04;
+    early_asleep[3] = 0xFF;
+    early_asleep[4] = 0x06;
+    assert!(
+        settle_hub
+            .handle(
+                HubInput::Report {
+                    collection: RX,
+                    origin: ReportOrigin::Input,
+                    bytes: early_asleep,
+                },
+                50,
+            )
+            .is_empty()
+    );
+    assert!(settle_hub.handle(HubInput::Tick, 100).is_empty());
+    assert!(settle_hub.handle(HubInput::RefreshNow, 5_000).is_empty());
+    assert!(settle_hub.handle(HubInput::Resume, 6_000).is_empty());
+
+    let mut retry_hub = Hub::new(Catalog::builtin(), Policy::default());
+    assert!(
+        retry_hub
+            .handle(HubInput::GroupArrived(vgn_group), 0)
+            .is_empty()
+    );
+    assert_eq!(
+        retry_hub.handle(HubInput::Tick, 100),
+        [HubOutput::Send {
+            collection: RX,
+            kind: ReportKind::Output,
+            bytes: expected_vgn.clone(),
+            deadline: None,
+            set_id: None,
+        }]
+    );
+    assert!(retry_hub.handle(HubInput::Tick, 3_000).is_empty());
+    assert_eq!(
+        retry_hub.handle(HubInput::RefreshNow, 5_000),
+        [HubOutput::Send {
+            collection: RX,
+            kind: ReportKind::Output,
+            bytes: expected_vgn,
+            deadline: None,
+            set_id: None,
+        }]
+    );
+    let mut late_reply = vec![0u8; 64];
+    late_reply[0] = 0x04;
+    late_reply[3] = 0x1A;
+    late_reply[8] = 81;
+    late_reply[9] = 0;
+    assert_eq!(
+        retry_hub.handle(
+            HubInput::Report {
+                collection: RX,
+                origin: ReportOrigin::Input,
+                bytes: late_reply,
+            },
+            5_020,
+        ),
+        [HubOutput::StateChanged]
+    );
+    assert_eq!(retry_hub.snapshot()[0].level, Some(Level::Percent(81)));
+    assert!(retry_hub.handle(HubInput::RefreshNow, 10_000).is_empty());
 }
