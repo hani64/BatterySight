@@ -1,3 +1,4 @@
+mod corsair_void;
 pub mod hidpp;
 mod hyperx;
 pub mod rapoo;
@@ -9,6 +10,7 @@ use crate::engine::Engine;
 use crate::hid::{Collection, CollectionId, CollectionRole, GroupId, HidGroup};
 use crate::model::DeviceKey;
 
+use corsair_void::CorsairVoidEngine;
 use hidpp::HidppEngine;
 use hyperx::HyperxEngine;
 use rapoo::RapooEngine;
@@ -47,6 +49,10 @@ enum Roles {
         command: CollectionId,
         events: Option<CollectionId>,
     },
+    CorsairVoid {
+        command: CollectionId,
+        report_id: u8,
+    },
 }
 
 impl Selection {
@@ -57,7 +63,7 @@ impl Selection {
             Roles::Steelseries {
                 command, events, ..
             } => id == *command || Some(id) == *events,
-            Roles::Hyperx { command, .. } => id == *command,
+            Roles::Hyperx { command, .. } | Roles::CorsairVoid { command, .. } => id == *command,
             Roles::Sonix { events, .. } => Some(id) == *events,
         }
     }
@@ -77,6 +83,7 @@ impl Selection {
             Roles::Steelseries { .. } => EngineKind::Steelseries,
             Roles::Hyperx { .. } => EngineKind::Hyperx,
             Roles::Sonix { .. } => EngineKind::Sonix,
+            Roles::CorsairVoid { .. } => EngineKind::CorsairVoid,
         }
     }
 
@@ -88,7 +95,8 @@ impl Selection {
         match self.roles {
             Roles::Hidpp { report_id, .. }
             | Roles::Steelseries { report_id, .. }
-            | Roles::Hyperx { report_id, .. } => Some(report_id),
+            | Roles::Hyperx { report_id, .. }
+            | Roles::CorsairVoid { report_id, .. } => Some(report_id),
             Roles::Sonix { .. } => Some(sonix::FEATURE_ID),
             Roles::Rapoo { .. } => None,
         }
@@ -100,6 +108,7 @@ impl Selection {
             Roles::Steelseries { command, .. } if id == command => Some(steelseries::COMMAND_ROLE),
             Roles::Hyperx { command, .. } if id == command => Some(hyperx::COMMAND_ROLE),
             Roles::Sonix { command, .. } if id == command => Some(sonix::COMMAND_ROLE),
+            Roles::CorsairVoid { command, .. } if id == command => Some(corsair_void::COMMAND_ROLE),
             _ => None,
         }
     }
@@ -114,7 +123,9 @@ impl Selection {
                         && group.collections.iter().any(|c| receive.contains(&c.id))
                 }
                 Roles::Rapoo { receive } => group.collections.iter().any(|c| c.id == *receive),
-                Roles::Steelseries { command, .. } | Roles::Hyperx { command, .. } => {
+                Roles::Steelseries { command, .. }
+                | Roles::Hyperx { command, .. }
+                | Roles::CorsairVoid { command, .. } => {
                     group.collections.iter().any(|c| c.id == *command)
                 }
                 Roles::Sonix { command, events } => {
@@ -168,6 +179,16 @@ impl Selection {
                 let events = group.collections.iter().find(|c| Some(c.id) == events);
                 Some(Box::new(SonixEngine::from_selection(
                     group.id, command, events, entry,
+                )?))
+            }
+            Roles::CorsairVoid { command, .. } => {
+                if group.id != self.group {
+                    return None;
+                }
+                let entry = catalog.devices().get(self.direct?)?;
+                let command = group.collections.iter().find(|c| c.id == command)?;
+                Some(Box::new(CorsairVoidEngine::from_selection(
+                    group.id, command, entry,
                 )?))
             }
         }
@@ -326,6 +347,19 @@ fn match_roles(
             Match::Denied => Match::Denied,
         };
     }
+    if let Some((index, entry)) = direct
+        && entry.engine == EngineKind::CorsairVoid
+    {
+        return match CorsairVoidEngine::match_collection(group, entry, product) {
+            Match::Unique((command, report_id)) => Match::Unique(Selection {
+                group: group.id,
+                direct: Some(index),
+                roles: Roles::CorsairVoid { command, report_id },
+            }),
+            Match::Absent => Match::Absent,
+            Match::Denied => Match::Denied,
+        };
+    }
 
     let receive = direct.and_then(|(_, entry)| entry.receive.as_ref());
     let send = direct.and_then(|(_, entry)| entry.send.as_ref());
@@ -404,6 +438,7 @@ pub fn shared_key(key: &DeviceKey) -> bool {
         || SteelseriesEngine::is_fallback_key(key)
         || HyperxEngine::is_fallback_key(key)
         || SonixEngine::is_fallback_key(key)
+        || CorsairVoidEngine::is_fallback_key(key)
 }
 
 #[cfg(test)]
