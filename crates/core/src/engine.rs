@@ -249,6 +249,10 @@ pub trait Engine {
         false
     }
 
+    fn audio_discovery_gap_ms(&self) -> Option<Ms> {
+        None
+    }
+
     fn on_grant(&mut self, grant: &Grant, now: Ms) -> Vec<Action>;
     fn on_report(
         &mut self,

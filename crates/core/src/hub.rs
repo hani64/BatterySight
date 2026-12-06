@@ -258,7 +258,7 @@ impl Hub {
             HubInput::Resume => self.request_all(Trigger::Resume, now, &mut pass),
             HubInput::RefreshNow => self.request_all(Trigger::RefreshNow, now, &mut pass),
             HubInput::Activity(key) => {
-                if let Some(gid) = self.device_owner(&key) {
+                if let Some(gid) = self.owner(&key) {
                     self.grant(gid, &key, Trigger::Activity, now, &mut pass);
                 }
             }
@@ -398,11 +398,19 @@ impl Hub {
     }
 
     pub fn keys_of(&self, group: GroupId) -> Vec<DeviceKey> {
-        self.owners
+        let keys: Vec<DeviceKey> = self
+            .owners
             .iter()
             .filter(|(_, groups)| groups.last().is_some_and(|owner| owner.group == group))
             .map(|(key, _)| key.clone())
-            .collect()
+            .collect();
+        if keys.is_empty()
+            && let Some(slot) = self.engines.get(&group)
+            && slot.engine.audio_discovery_gap_ms().is_some()
+        {
+            return vec![slot.key.clone()];
+        }
+        keys
     }
 
     pub fn audio_ready_at(&self, key: &DeviceKey) -> Option<Ms> {
@@ -468,6 +476,14 @@ impl Hub {
                 },
             );
         }
+        let group_caps = match engine.audio_discovery_gap_ms() {
+            Some(min_query_gap_ms) => Capabilities {
+                audio: true,
+                min_query_gap_ms,
+                ..GROUP_CAPS
+            },
+            None => GROUP_CAPS,
+        };
         self.engines.insert(
             group.id,
             Slot {
@@ -481,7 +497,7 @@ impl Hub {
                 aliases: BTreeMap::new(),
             },
         );
-        self.scheduler.register(key.clone(), GROUP_CAPS);
+        self.scheduler.register(key.clone(), group_caps);
         self.grant(group.id, &key, Trigger::Arrival, now, pass);
     }
 
