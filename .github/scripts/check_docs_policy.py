@@ -290,8 +290,8 @@ def extract_inline_links(line: str) -> list[str]:
 def markdown_anchors(text: str) -> set[str]:
     anchors: set[str] = set()
     counts: dict[str, int] = {}
-    for _, raw_line in strip_fenced_blocks(text):
-        m = re.match(r"^#{1,6}\s+(.+?)\s*$", raw_line)
+    for _, raw_line in strip_code_blocks(text):
+        m = re.match(r"^ {0,3}#{1,6}[ \t]+(.+?)\s*$", raw_line)
         if m:
             base = heading_slug(m.group(1))
             count = counts.get(base, 0)
@@ -300,22 +300,28 @@ def markdown_anchors(text: str) -> set[str]:
     return anchors
 
 
-def strip_fenced_blocks(text: str) -> list[tuple[int, str]]:
+def leading_columns(line: str) -> int:
+    cols = 0
+    for ch in line:
+        if ch == " ":
+            cols += 1
+        elif ch == "\t":
+            cols += 4 - (cols % 4)
+        else:
+            break
+    return cols
+
+
+def strip_code_blocks(text: str) -> list[tuple[int, str]]:
     out: list[tuple[int, str]] = []
     fence_char: str | None = None
     fence_len = 0
+    in_indented = False
+    can_start_indented = True
     open_re = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+    heading_re = re.compile(r"^ {0,3}#{1,6}(?:[ \t]|$)")
     for idx, line in enumerate(text.splitlines(), 1):
-        if fence_char is None:
-            m = open_re.match(line)
-            if m:
-                marker = m.group(1)
-                if marker[0] == "~" or "`" not in line[m.end() :]:
-                    fence_char = marker[0]
-                    fence_len = len(marker)
-                    continue
-            out.append((idx, line))
-        else:
+        if fence_char is not None:
             stripped = line.lstrip(" ")
             indent = len(line) - len(stripped)
             if indent <= 3:
@@ -323,6 +329,26 @@ def strip_fenced_blocks(text: str) -> list[tuple[int, str]]:
                 if len(trimmed) >= fence_len and set(trimmed) == {fence_char}:
                     fence_char = None
                     fence_len = 0
+                    can_start_indented = True
+            continue
+        if not line.strip():
+            can_start_indented = True
+            continue
+        if in_indented or can_start_indented:
+            if leading_columns(line) >= 4:
+                in_indented = True
+                continue
+            in_indented = False
+        m = open_re.match(line)
+        if m:
+            marker = m.group(1)
+            if marker[0] == "~" or "`" not in line[m.end() :]:
+                fence_char = marker[0]
+                fence_len = len(marker)
+                can_start_indented = False
+                continue
+        out.append((idx, line))
+        can_start_indented = bool(heading_re.match(line))
     return out
 
 
@@ -419,7 +445,7 @@ def main() -> int:
     for md_path in all_md:
         rel = md_path.relative_to(ROOT).as_posix()
         text = md_path.read_text(encoding="utf-8")
-        for lineno, line in strip_fenced_blocks(text):
+        for lineno, line in strip_code_blocks(text):
             ref_match = ref_def_re.match(line)
             if ref_match:
                 check_target(md_path, rel, lineno, ref_match.group(1))
