@@ -1,0 +1,209 @@
+[[device]]
+name = "SteelSeries Aerox 3 Wireless"
+vid = 0x1038
+pids = [0x1838]
+kind = "mouse"
+engine = "steelseries-mouse"
+steelseries_mouse = "steps-receiver"
+status = "source-verified"
+source = "rivalcfg rivalcfg/devices/aerox3_wireless_wireless.py:3-16; alloyctl drivers/steelseries/aerox3_wireless/steelseries_aerox3_wireless.c:514-544; steel-mouse src/protocol/hid.rs:354-416"
+send = { usage_page = 0xFFC0, usage = 0x0001, interface = 3 }
+receive = { usage_page = 0xFFC1, usage = 0x0001, interface = 4 }
+quirks = { query_wakes = true }
+
+[[device]]
+name = "SteelSeries Aerox 3 Wireless"
+vid = 0x1038
+pids = [0x183A]
+kind = "mouse"
+engine = "steelseries-mouse"
+steelseries_mouse = "steps-cable"
+status = "source-verified"
+source = "rivalcfg rivalcfg/devices/aerox3_wireless_wired.py:4,165-171; steel-mouse src/protocol/hid.rs:354-416"
+send = { usage_page = 0xFFC0, usage = 0x0001, interface = 3 }
+
+[[device]]
+name = "SteelSeries Aerox 3 Wireless CS2 Dragon Lore Edition"
+vid = 0x1038
+pids = [0x1878]
+kind = "mouse"
+engine = "steelseries-mouse"
+steelseries_mouse = "steps-receiver"
+status = "source-verified"
+source = "rivalcfg rivalcfg/devices/aerox3_wireless_wireless.py:3-16; steel-mouse src/protocol/hid.rs:354-416"
+send = { usage_page = 0xFFC0, usage = 0x0001, interface = 3 }
+receive = { usage_page = 0xFFC1, usage = 0x0001, interface = 4 }
+quirks = { query_wakes = true }
+
+[[device]]
+name = "SteelSeries Aerox 3 Wireless CS2 Dragon Lore Edition"
+vid = 0x1038
+pids = [0x187A]
+kind = "mouse"
+engine = "steelseries-mouse"
+steelseries_mouse = "steps-cable"
+status = "source-verified"
+source = "rivalcfg rivalcfg/devices/aerox3_wireless_wired.py:4,165-171; steel-mouse src/protocol/hid.rs:354-416"
+send = { usage_page = 0xFFC0, usage = 0x0001, interface = 3 }
+
+[[device]]
+name = "SteelSeries Aerox 3 Wireless Gen 2"
+vid = 0x1038
+pids = [0x1890]
+kind = "mouse"
+engine = "steelseries-mouse"
+steelseries_mouse = "gen2-receiver"
+status = "source-verified"
+source = "rivalcfg branch device_aerox3_wireless_gen2 rivalcfg/devices/aerox3_wireless_gen2_wired.py:156-162; rivalcfg issue #276"
+send = { usage_page = 0xFFC0, usage = 0x0001, interface = 3 }
+quirks = { query_wakes = true }
+
+[[device]]
+name = "SteelSeries Aerox 3 Wireless Gen 2"
+vid = 0x1038
+pids = [0x1892]
+kind = "mouse"
+engine = "steelseries-mouse"
+steelseries_mouse = "gen2-cable"
+status = "source-verified"
+source = "rivalcfg branch device_aerox3_wireless_gen2 rivalcfg/devices/aerox3_wireless_gen2_wired.py:156-162; rivalcfg issue #276"
+send = { usage_page = 0xFFC0, usage = 0x0001, interface = 3 }
+
+[[device]]
+name = "SteelSeries Aerox 5 Wireless"
+vid = 0x1038
+pids = [0x1852]
+kind = "mouse"
+engine = "steelseries-mouse"
+steelseries_mouse = "steps-receiver"
+status = "source-verified"
+source = "Aerox_5 src/lib.rs:10-15,80-110; rivalcfg rivalcfg/mouse.py:159-205; steel-mouse src/protocol/hid.rs:354-416"
+send = { usage_page = 0xFFC0, usage = 0x0001, interface = 3 }
+quirks = { query_wakes = true }
+
+[[device]]
+name = "SteelSeries Aerox 5 Wireless"
+vid = 0x1038
+pids = [0x1854]
+kind = "mouse"
+engine = "steelseries-mouse"
+steelseries_mouse = "steps-cable"
+status = "source-verified"
+source = "Aerox_5 src/lib.rs:10-15,80-110; rivalcfg rivalcfg/mouse.py:159-205; steel-mouse src/protocol/hid.rs:354-416"
+send = { usage_page = 0xFFC0, usage = 0x0001, interface = 3 }
+
+[[device]]
+name = "SteelSeries Aerox 5 Wireless Destiny 2 Edition"
+vid = 0x1038
+pids = [0x185C]
+kind = "mouse"
+engine = "steelseries-mouse"
+steelseries_mouse = "steps-receiver"
+status = "source-verified"
+source = "rivalcfg rivalcfg/mouse.py:159-205; steel-mouse src/protocol/hid.rs:354-416"
+send = { usage_page = 0xFFC0, usage = 0x0001, interface = 3 }
+quirks = { query_wakes = true }
+
+[[device]]
+name = "SteelSeries Aerox 5 Wireless Destiny 2 Edition"
+vid = 0x1038
+pids = [0x185E]
+kind = "mouse"
+engine = "steelseries-mouse"
+steelseries_mouse = "steps-cable"
+status = "source-verified"
+source = "rivalcfg rivalcfg/mouse.py:159-205; steel-mouse src/protocol/hid.rs:354-416"
+send = { usage_page = 0xFFC0, usage = 0x0001, interface = 3 }
+
+[[device]]
+name = "SteelSeries Aerox 5 Wireless Diablo IV Edition"
+vid = 0x1038
+pids = [0x1860]
+kind = "mouse"
+engine = "steelseries-mouse"
+steelseries_mouse = "steps-receiver"
+status = "source-verified"
+source = "rivalcfg rivalcfg/mouse.py:159-205; steel-mouse src/protocol/hid.rs:354-416"
+send = { usage_page = 0xFFC0, usage = 0x0001, interface = 3 }
+quirks = { query_wakes = true }
+
+[[device]]
+name = "SteelSeries Aerox 5 Wireless Diablo IV Edition"
+vid = 0x1038
+pids = [0x1862]
+kind = "mouse"
+engine = "steelseries-mouse"
+steelseries_mouse = "steps-cable"
+status = "source-verified"
+source = "rivalcfg rivalcfg/mouse.py:159-205; steel-mouse src/protocol/hid.rs:354-416"
+send = { usage_page = 0xFFC0, usage = 0x0001, interface = 3 }
+
+[[device]]
+name = "SteelSeries Aerox 9 Wireless"
+vid = 0x1038
+pids = [0x1858]
+kind = "mouse"
+engine = "steelseries-mouse"
+steelseries_mouse = "steps-receiver"
+status = "source-verified"
+source = "rivalcfg rivalcfg/mouse.py:159-205; steel-mouse src/protocol/hid.rs:354-416"
+send = { usage_page = 0xFFC0, usage = 0x0001, interface = 3 }
+quirks = { query_wakes = true }
+
+[[device]]
+name = "SteelSeries Aerox 9 Wireless"
+vid = 0x1038
+pids = [0x185A]
+kind = "mouse"
+engine = "steelseries-mouse"
+steelseries_mouse = "steps-cable"
+status = "source-verified"
+source = "rivalcfg rivalcfg/mouse.py:159-205; steel-mouse src/protocol/hid.rs:354-416"
+send = { usage_page = 0xFFC0, usage = 0x0001, interface = 3 }
+
+[[device]]
+name = "SteelSeries Aerox 9 Wireless World of Warcraft Edition"
+vid = 0x1038
+pids = [0x1874]
+kind = "mouse"
+engine = "steelseries-mouse"
+steelseries_mouse = "steps-receiver"
+status = "source-verified"
+source = "rivalcfg rivalcfg/mouse.py:159-205; steel-mouse src/protocol/hid.rs:354-416"
+send = { usage_page = 0xFFC0, usage = 0x0001, interface = 3 }
+quirks = { query_wakes = true }
+
+[[device]]
+name = "SteelSeries Prime Wireless"
+vid = 0x1038
+pids = [0x1840]
+kind = "mouse"
+engine = "steelseries-mouse"
+steelseries_mouse = "steps-receiver"
+status = "source-verified"
+source = "rivalcfg rivalcfg/mouse.py:159-205; rivalcfg issue #187; steel-mouse src/protocol/hid.rs:354-416"
+send = { usage_page = 0xFFC0, usage = 0x0001, interface = 3 }
+quirks = { query_wakes = true }
+
+[[device]]
+name = "SteelSeries Prime Wireless"
+vid = 0x1038
+pids = [0x1842]
+kind = "mouse"
+engine = "steelseries-mouse"
+steelseries_mouse = "steps-cable"
+status = "source-verified"
+source = "rivalcfg rivalcfg/mouse.py:159-205; steel-mouse src/protocol/hid.rs:354-416"
+send = { usage_page = 0xFFC0, usage = 0x0001, interface = 3 }
+
+[[device]]
+name = "SteelSeries Prime Mini Wireless"
+vid = 0x1038
+pids = [0x1848]
+kind = "mouse"
+engine = "steelseries-mouse"
+steelseries_mouse = "steps-receiver"
+status = "source-verified"
+source = "rivalcfg rivalcfg/mouse.py:159-205; steel-mouse src/protocol/hid.rs:354-416"
+send = { usage_page = 0xFFC0, usage = 0x0001, interface = 3 }
+quirks = { query_wakes = true }

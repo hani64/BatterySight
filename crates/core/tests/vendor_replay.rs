@@ -3575,3 +3575,267 @@ fn evision1a_vgn_and_atk_keyboards_query_sleep_and_product_gate() {
     assert_eq!(retry_hub.snapshot()[0].level, Some(Level::Percent(81)));
     assert!(retry_hub.handle(HubInput::RefreshNow, 10_000).is_empty());
 }
+
+#[test]
+fn steelseries_mouse_steps_and_gen2_replay() {
+    const CMD: CollectionId = CollectionId(1);
+    const EVT: CollectionId = CollectionId(2);
+
+    let aerox3 = HidGroup {
+        id: GroupId(10),
+        collections: vec![
+            Collection {
+                id: CMD,
+                vid: 0x1038,
+                pid: 0x1838,
+                usage_page: 0xFFC0,
+                usage: 0x0001,
+                interface: Some(3),
+                input_len: 65,
+                input_report_05: None,
+                output_len: 65,
+                feature_len: 0,
+                product: "SteelSeries Aerox 3 Wireless".to_string(),
+            },
+            Collection {
+                id: EVT,
+                vid: 0x1038,
+                pid: 0x1838,
+                usage_page: 0xFFC1,
+                usage: 0x0001,
+                interface: Some(4),
+                input_len: 65,
+                input_report_05: None,
+                output_len: 0,
+                feature_len: 0,
+                product: "SteelSeries Aerox 3 Wireless".to_string(),
+            },
+        ],
+    };
+
+    let mut hub = hub();
+    assert!(hub.handle(HubInput::GroupArrived(aerox3), 0).is_empty());
+
+    let mut expected_d2 = vec![0u8; 65];
+    expected_d2[1] = 0xD2;
+    assert_eq!(
+        hub.handle(HubInput::Tick, 100),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: expected_d2.clone(),
+            deadline: None,
+            set_id: None,
+        }]
+    );
+
+    for bad in [
+        [0x00u8, 0x61, 0x00, 0x31, 0x31],
+        [0x00, 0xD2, 0x00, 0x00, 0x00],
+        [0x00, 0xD2, 0x7F, 0x00, 0x00],
+        [0x00, 0xD2, 0xFF, 0x00, 0x00],
+    ] {
+        let mut frame = vec![0u8; 65];
+        frame[..5].copy_from_slice(&bad);
+        assert!(
+            hub.handle(
+                HubInput::Report {
+                    collection: CMD,
+                    origin: ReportOrigin::Input,
+                    bytes: frame,
+                },
+                120,
+            )
+            .is_empty()
+        );
+    }
+
+    let mut reply_95 = vec![0u8; 65];
+    reply_95[1] = 0xD2;
+    reply_95[2] = 0x14;
+    assert_eq!(
+        hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: reply_95,
+            },
+            150,
+        ),
+        [HubOutput::StateChanged]
+    );
+    let snap = hub.snapshot();
+    assert_eq!(snap.len(), 1);
+    assert_eq!(snap[0].name, "SteelSeries Aerox 3 Wireless");
+    assert_eq!(snap[0].kind, DeviceKind::Mouse);
+    assert_eq!(snap[0].via, Via::Receiver);
+    assert_eq!(snap[0].level, Some(Level::Percent(95)));
+    assert_eq!(snap[0].charge, Charge::Discharging);
+    assert_eq!(snap[0].presence, Presence::Online);
+    assert_eq!(snap[0].source, Source::Query);
+
+    let mut asleep = vec![0u8; 65];
+    asleep[1] = 0x40;
+    asleep[2] = 0xFF;
+    assert_eq!(
+        hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: asleep,
+            },
+            5_000,
+        ),
+        [HubOutput::StateChanged]
+    );
+    assert_eq!(hub.snapshot()[0].presence, Presence::Asleep);
+    assert_eq!(hub.snapshot()[0].level, Some(Level::Percent(95)));
+    assert!(hub.handle(HubInput::RefreshNow, 10_000).is_empty());
+    assert!(hub.handle(HubInput::Resume, 20_000).is_empty());
+
+    let mut evt_wake = vec![0u8; 65];
+    evt_wake[1] = 0xBC;
+    evt_wake[2] = 0x01;
+    let out = hub.handle(
+        HubInput::Report {
+            collection: EVT,
+            origin: ReportOrigin::Input,
+            bytes: evt_wake,
+        },
+        400_000,
+    );
+    assert!(out.contains(&HubOutput::StateChanged));
+    assert!(out.contains(&HubOutput::Send {
+        collection: CMD,
+        kind: ReportKind::Output,
+        bytes: expected_d2,
+        deadline: None,
+        set_id: None,
+    }));
+
+    let mut evt_batt = vec![0u8; 65];
+    evt_batt[1] = 0x12;
+    evt_batt[2] = 0x13;
+    assert_eq!(
+        hub.handle(
+            HubInput::Report {
+                collection: EVT,
+                origin: ReportOrigin::Input,
+                bytes: evt_batt,
+            },
+            400_050,
+        ),
+        [HubOutput::StateChanged]
+    );
+    assert_eq!(hub.snapshot()[0].level, Some(Level::Percent(90)));
+    assert_eq!(hub.snapshot()[0].source, Source::Push);
+
+    let mut charging_full = vec![0u8; 65];
+    charging_full[1] = 0x92;
+    charging_full[2] = 0x95;
+    assert_eq!(
+        hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: charging_full,
+            },
+            400_100,
+        ),
+        [HubOutput::StateChanged]
+    );
+    assert_eq!(hub.snapshot()[0].level, Some(Level::Percent(100)));
+    assert_eq!(hub.snapshot()[0].charge, Charge::Full);
+    assert_eq!(hub.snapshot()[0].source, Source::Query);
+
+    let mut evt_sleep = vec![0u8; 65];
+    evt_sleep[1] = 0xBC;
+    evt_sleep[2] = 0x00;
+    assert_eq!(
+        hub.handle(
+            HubInput::Report {
+                collection: EVT,
+                origin: ReportOrigin::Input,
+                bytes: evt_sleep,
+            },
+            405_000,
+        ),
+        [HubOutput::StateChanged]
+    );
+    assert_eq!(hub.snapshot()[0].presence, Presence::Asleep);
+
+    let gen2_cable = HidGroup {
+        id: GroupId(11),
+        collections: vec![Collection {
+            id: CMD,
+            vid: 0x1038,
+            pid: 0x1892,
+            usage_page: 0xFFC0,
+            usage: 0x0001,
+            interface: Some(3),
+            input_len: 65,
+            input_report_05: None,
+            output_len: 65,
+            feature_len: 0,
+            product: "SteelSeries Aerox 3 Wireless Gen 2".to_string(),
+        }],
+    };
+    let mut gen2_hub = Hub::new(Catalog::builtin(), Policy::default());
+    assert!(
+        gen2_hub
+            .handle(HubInput::GroupArrived(gen2_cable), 0)
+            .is_empty()
+    );
+    let mut expected_92 = vec![0u8; 65];
+    expected_92[1] = 0x92;
+    assert_eq!(
+        gen2_hub.handle(HubInput::Tick, 100),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: expected_92,
+            deadline: None,
+            set_id: None,
+        }]
+    );
+
+    let mut unmeasured = vec![0u8; 65];
+    unmeasured[1] = 0x92;
+    unmeasured[2] = 0x01;
+    unmeasured[3] = 0xFF;
+    assert!(
+        gen2_hub
+            .handle(
+                HubInput::Report {
+                    collection: CMD,
+                    origin: ReportOrigin::Input,
+                    bytes: unmeasured,
+                },
+                120,
+            )
+            .is_empty()
+    );
+
+    let mut gen2_charging = vec![0u8; 65];
+    gen2_charging[1] = 0x92;
+    gen2_charging[2] = 0x01;
+    gen2_charging[3] = 78;
+    assert_eq!(
+        gen2_hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: gen2_charging,
+            },
+            150,
+        ),
+        [HubOutput::StateChanged]
+    );
+    let snap = gen2_hub.snapshot();
+    assert_eq!(snap.len(), 1);
+    assert_eq!(snap[0].name, "SteelSeries Aerox 3 Wireless Gen 2");
+    assert_eq!(snap[0].via, Via::Usb);
+    assert_eq!(snap[0].level, Some(Level::Percent(78)));
+    assert_eq!(snap[0].charge, Charge::Charging);
+    assert_eq!(snap[0].source, Source::Query);
+}
