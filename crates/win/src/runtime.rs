@@ -471,10 +471,13 @@ impl Device {
     }
 
     fn rescan_bluetooth(&mut self) {
-        let scanned = bluetooth::scan();
-        self.apply_bluetooth_scan(scanned, now_ms());
+        let scanned = bluetooth::scan_with_status();
+        let now = now_ms();
+        let inputs = self.bluetooth.reconcile_scan(scanned, now, &self.hub);
+        self.apply_system(inputs, now);
     }
 
+    #[cfg(test)]
     fn apply_bluetooth_scan(
         &mut self,
         scanned: windows::core::Result<Vec<bluetooth::Observation>>,
