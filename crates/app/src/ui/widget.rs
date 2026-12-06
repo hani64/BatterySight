@@ -744,10 +744,14 @@ fn place_widget(input: &PlacementInput<'_>) -> Option<(i32, bool)> {
             {
                 return Some((cleared, true));
             }
-            let clamped = target.min(max_left);
-            if !overlaps_obstacle(clamped, input.strip_width, input.obstacles) {
-                return Some((clamped, true));
-            }
+            let right_edge = step_past(limit, input.strip_width + input.gap, input.obstacles);
+            let clamped = (right_edge - input.strip_width - input.gap).clamp(natural, max_left);
+            let left = if !overlaps_obstacle(clamped, input.strip_width, input.obstacles) {
+                clamped
+            } else {
+                natural
+            };
+            return Some((left, true));
         }
     }
     let anchor = input.right_anchor?;
@@ -860,7 +864,7 @@ fn step_past_right(start: i32, width: i32, gap: i32, obstacles: &[(i32, i32)]) -
     let mut edge = start;
     while let Some(right) = obstacles
         .iter()
-        .filter(|&&(l, r)| l < r && r + gap > edge && l < edge + width)
+        .filter(|&&(l, r)| l < r && r + gap > edge && l < edge + width + gap)
         .map(|&(_, r)| r + gap)
         .max()
     {
@@ -1575,11 +1579,31 @@ mod tests {
         assert_eq!(place_widget(&nudged), Some((604, true)));
 
         let blocked_center = PlacementInput {
-            offset_px: 400,
+            offset_px: 288,
             center_left: Some(700),
             ..base
         };
-        assert_eq!(place_widget(&blocked_center), Some((1194, false)));
+        assert_eq!(place_widget(&blocked_center), Some((292, true)));
+
+        let clamped_before_obstacle = PlacementInput {
+            offset_px: 304,
+            ..blocked_center
+        };
+        assert_eq!(place_widget(&clamped_before_obstacle), Some((294, true)));
+
+        let clamped_further = PlacementInput {
+            offset_px: 400,
+            ..blocked_center
+        };
+        assert_eq!(place_widget(&clamped_further), Some((294, true)));
+
+        let no_left_room = PlacementInput {
+            obstacles: &[(10, 690)],
+            center_left: Some(700),
+            offset_px: 0,
+            ..base
+        };
+        assert_eq!(place_widget(&no_left_room), Some((1594, false)));
     }
 
     #[test]
