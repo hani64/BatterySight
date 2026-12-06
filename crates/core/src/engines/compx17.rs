@@ -99,6 +99,7 @@ pub(super) struct Compx17Engine {
     arrival: Option<Arrival>,
     settle_until: Ms,
     pending: Option<Pending>,
+    last_probe_ms: Option<Ms>,
     registered: bool,
 }
 
@@ -178,6 +179,7 @@ impl Compx17Engine {
             arrival: None,
             settle_until: 0,
             pending: None,
+            last_probe_ms: None,
             registered: false,
         })
     }
@@ -190,6 +192,7 @@ impl Compx17Engine {
         if budget == 0 || now > expires {
             return Vec::new();
         }
+        self.last_probe_ms = Some(now);
         self.pending = Some(Pending {
             grant,
             expires,
@@ -301,13 +304,17 @@ impl Compx17Engine {
         }
     }
 
-    fn handle_event(&mut self, bytes: &[u8]) -> Vec<Action> {
+    fn handle_event(&mut self, bytes: &[u8], now: Ms) -> Vec<Action> {
         if bytes[6] != EVENT_POWER {
             return Vec::new();
         }
         if self.registered {
             vec![Action::Awake(self.key.clone())]
-        } else if self.pending.is_none() {
+        } else if self.pending.is_none()
+            && self
+                .last_probe_ms
+                .is_none_or(|last| now >= last.saturating_add(MIN_QUERY_GAP_MS))
+        {
             vec![Action::Connected(self.group_key.clone())]
         } else {
             Vec::new()
@@ -366,7 +373,7 @@ impl Engine for Compx17Engine {
         match bytes[1] {
             CMD_ONLINE => self.handle_online(bytes, now),
             CMD_BATTERY => self.handle_battery(bytes, now),
-            CMD_EVENT => self.handle_event(bytes),
+            CMD_EVENT => self.handle_event(bytes, now),
             _ => Vec::new(),
         }
     }

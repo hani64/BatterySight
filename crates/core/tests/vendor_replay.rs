@@ -2837,7 +2837,7 @@ fn compx17_offline_power_wake_and_preregistration_power_event() {
     );
     assert!(hub.snapshot().is_empty());
 
-    assert_eq!(
+    assert!(
         hub.handle(
             HubInput::Report {
                 collection: RX,
@@ -2845,6 +2845,17 @@ fn compx17_offline_power_wake_and_preregistration_power_event() {
                 bytes: compx17_frame(0x0A, &[0x40]),
             },
             5_000,
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        hub.handle(
+            HubInput::Report {
+                collection: RX,
+                origin: ReportOrigin::Input,
+                bytes: compx17_frame(0x0A, &[0x40]),
+            },
+            60_100,
         ),
         [HubOutput::Send {
             collection: RX,
@@ -2861,7 +2872,7 @@ fn compx17_offline_power_wake_and_preregistration_power_event() {
                 origin: ReportOrigin::Input,
                 bytes: compx17_frame(0x03, &[1, 0, 0, 0, 0]),
             },
-            5_010,
+            60_110,
         ),
         [HubOutput::Send {
             collection: RX,
@@ -2878,7 +2889,7 @@ fn compx17_offline_power_wake_and_preregistration_power_event() {
                 origin: ReportOrigin::Input,
                 bytes: compx17_frame(0x04, &[77, 0, 0x0F, 0x60]),
             },
-            5_020,
+            60_120,
         ),
         [HubOutput::StateChanged]
     );
@@ -2886,7 +2897,7 @@ fn compx17_offline_power_wake_and_preregistration_power_event() {
     assert_eq!(hub.snapshot()[0].presence, Presence::Online);
 
     assert_eq!(
-        hub.handle(HubInput::RefreshNow, 6_000),
+        hub.handle(HubInput::RefreshNow, 65_000),
         [HubOutput::Send {
             collection: RX,
             kind: ReportKind::Output,
@@ -2902,7 +2913,7 @@ fn compx17_offline_power_wake_and_preregistration_power_event() {
                 origin: ReportOrigin::Input,
                 bytes: compx17_frame(0x03, &[0]),
             },
-            6_010,
+            65_010,
         ),
         [HubOutput::StateChanged]
     );
@@ -2914,7 +2925,7 @@ fn compx17_offline_power_wake_and_preregistration_power_event() {
             origin: ReportOrigin::Input,
             bytes: compx17_frame(0x0A, &[0x40]),
         },
-        100_000,
+        130_000,
     );
     assert!(out.contains(&HubOutput::StateChanged));
     assert!(out.contains(&HubOutput::Send {
@@ -2933,7 +2944,7 @@ fn compx17_offline_power_wake_and_preregistration_power_event() {
                 origin: ReportOrigin::Input,
                 bytes: compx17_frame(0x03, &[0]),
             },
-            100_010,
+            130_010,
         ),
         [HubOutput::StateChanged]
     );
