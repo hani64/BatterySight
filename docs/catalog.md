@@ -49,7 +49,7 @@ Each `[[device]]` row declares:
   - `03F0:098D` (Cloud Alpha Wireless): Interleaved `25` push and query replies in HyperHeadset `#26`; Windows caps in HaloBattery `#220`/`#318`.
   - `03F0:08BE` (Cloud Alpha 2 Wireless): Windows HID descriptor/captures in HaloBattery `#26`.
   - `03F0:0F98` (Pulsefire Haste 2 Wireless): NGENUITY USB capture and HID descriptor in `ngenuity-linux-cli`; native Windows collection in `lares` PR `#85`.
-  - `03F0:06BE` / `03F0:02CC` (Cloud III S Wireless): NGENUITY-3 `0C 02 03` GET / `0D 02 03` push protocol on `01C0:0001` in HyperHeadset `#36`, HyperBatteryMonitor, and auto94.
+  - `03F0:06BE` / `03F0:02CC` (Cloud III S Wireless): NGENUITY-3 `0C 02 03` GET / `0D 02 03` push protocol on `01C0:0001` in HyperHeadset `#36`, HyperBatteryMonitor, and HyperX-Cloud-2-Battery-Monitor.
 
 ### Pulsar (`crates/core/catalog/pulsar.toml`)
 
