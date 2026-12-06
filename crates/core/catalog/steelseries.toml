@@ -77,7 +77,7 @@ pids = [0x12E0, 0x12E5, 0x225D]
 kind = "headset"
 engine = "steelseries"
 status = "source-verified"
-source = "Linux-Arctis-Manager nova_pro_wireless.yaml (PIDs, if 4), base_arctis_nova_pro_wireless.yaml (06 B0, steps, 07 events); arctis-omni-linux Protocol; HaloBattery #41 (12E5 Windows selectors)"
+source = "Linux-Arctis-Manager nova_pro_wireless.yaml (PIDs, if 4), daemon/device-configs/base_arctis_nova_pro_wireless.yaml L247/L265/L419-L423 (06 B0 byte 7, 07 B7 byte 3 spare steps 0-8); Arctis-Sound-Manager PR #438 src/arctis_sound_manager/oled_renderer.py L231-L239 (empty spare bay reports 0); arctis-omni-linux bin/arctis-omni L431-L438 (0xFF startup unknown); HaloBattery #41 (12E5 Windows selectors)"
 receive = { usage_page = 0xFF00, usage = 1, interface = 4 }
 send = { usage_page = 0xFFC0, usage = 1, interface = 4, output_len = 64 }
 steelseries = "station06-steps"
@@ -89,7 +89,7 @@ pids = [0x2290]
 kind = "headset"
 engine = "steelseries"
 status = "source-verified"
-source = "HeadsetControl #584 (01 B0 on FFC0 if 3); arctis-omni-linux Protocol (percent, 07 events); Linux-Arctis-Manager nova_pro_omni.yaml (PID and selectors)"
+source = "HeadsetControl #584 (01 B0 on FFC0 if 3); arctis-omni-linux bin/arctis-omni L431-L438 (percent, B0 byte 7 spare, 0xFF startup unknown, 07 events); Linux-Arctis-Manager daemon/device-configs/nova_pro_omni.yaml and base_arctis_nova_elite.yaml L218/L570-L574 (PID, selectors, spare byte 3/7); Arctis-Sound-Manager src/arctis_sound_manager/devices/nova_pro_omni.yaml L164/L191/L696 and oled_renderer.py L231-L239 (empty spare bay 0)"
 receive = { usage_page = 0xFF00, usage = 1, interface = 3 }
 send = { usage_page = 0xFFC0, usage = 1, interface = 3, output_len = 64 }
 steelseries = "station01-percent"
@@ -101,7 +101,7 @@ pids = [0x2244, 0x2246, 0x2270]
 kind = "headset"
 engine = "steelseries"
 status = "source-verified"
-source = "HeadsetControl #481 and HaloBattery protocols.md (2244, Windows 01 B0 percent and 07 pushes); Linux-Arctis-Manager nova_elite.yaml (selectors, 2270); Arctis-Sound-Manager nova_elite.yaml and #110 (2246 PC-mode rear ports)"
+source = "HeadsetControl #481 and HaloBattery protocols.md (2244, Windows 01 B0 percent and 07 pushes); Linux-Arctis-Manager daemon/device-configs/nova_elite.yaml and base_arctis_nova_elite.yaml L218/L570-L574 (selectors, 2270, spare byte 3/7); Arctis-Sound-Manager src/arctis_sound_manager/devices/nova_elite.yaml L155/L199/L724, #110 (2246 PC-mode rear ports), and #372 / oled_renderer.py L231-L239 (empty spare bay reports 0)"
 receive = { usage_page = 0xFF00, usage = 1, interface = 3 }
 send = { usage_page = 0xFFC0, usage = 1, interface = 3, output_len = 64 }
 steelseries = "station01-percent"

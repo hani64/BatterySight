@@ -5,7 +5,9 @@ use batterysight_core::hid::{
     Collection, CollectionId, GroupId, HidGroup, ReportKind, ReportOrigin,
 };
 use batterysight_core::hub::{Hub, HubInput, HubOutput};
-use batterysight_core::model::{Charge, DeviceKind, Level, Presence, Source, Verification, Via};
+use batterysight_core::model::{
+    Charge, DeviceKey, DeviceKind, Level, Presence, Source, Verification, Via,
+};
 use batterysight_core::scheduler::Policy;
 use batterysight_core::time::Ms;
 
@@ -802,10 +804,22 @@ fn steelseries_gamebuds_link_uses_b5_and_only_active_buds() {
 }
 
 #[test]
-fn steelseries_stations_keep_numbered_framing_and_only_track_headset() {
-    for (pid, interface, rid, raw, level, push_raw, push_level) in [
-        (0x12E5, 4, 0x06, 5, 62, 7, 87),
-        (0x2244, 3, 0x01, 99, 99, 95, 95),
+fn steelseries_stations_keep_numbered_framing_and_track_spare_battery() {
+    for (
+        pid,
+        interface,
+        rid,
+        raw,
+        level,
+        push_raw,
+        push_level,
+        spare_push_raw,
+        spare_push_level,
+        spare_b0_raw,
+        spare_b0_level,
+    ) in [
+        (0x12E5, 4, 0x06, 5, 62, 7, 87, 3, 37, 6, 75),
+        (0x2244, 3, 0x01, 99, 99, 95, 95, 42, 42, 88, 88),
     ] {
         let mut hub = hub();
         let group = steelseries_group(pid, interface, 64);
@@ -818,42 +832,311 @@ fn steelseries_stations_keep_numbered_framing_and_only_track_headset() {
         assert!(due >= 5_000);
         steelseries_sent(hub.handle(HubInput::Tick, due - 1), None);
         steelseries_sent(hub.handle(HubInput::Tick, due), Some((rid, 64)));
-        let frame = [rid, 0xB0, 0, 0, 1, 0, raw, 0xFF, 8, 1, 2, 10, 3, 0, 8, 2];
+        let frame = [rid, 0xB0, 0, 0, 1, 0, raw, 0, 8, 1, 2, 10, 3, 0, 8, 2];
         assert!(steelseries_input(&mut hub, OTHER, &frame, due + 1).is_empty());
         assert!(steelseries_input(&mut hub, RX, &[0x07, 0x19, 0, 0], due + 2).is_empty());
         steelseries_sent(steelseries_input(&mut hub, RX, &frame, due + 3), None);
         steelseries_state(&hub, Presence::Online, Some(level), Charge::Charging);
         assert_eq!(hub.snapshot()[0].source, Source::Query);
+
+        let headset_key = DeviceKey(format!("steelseries:{pid:04x}"));
+        let spare_key = DeviceKey(format!("steelseries:{pid:04x}:spare"));
+        let by_key = |hub: &Hub, key: &DeviceKey| {
+            hub.snapshot()
+                .into_iter()
+                .find(|s| &s.key == key)
+                .expect("device in snapshot")
+        };
+
         steelseries_sent(
-            steelseries_input(&mut hub, OTHER, &[0x07, 0xB7, push_raw, 3, 4], due + 4),
+            steelseries_input(
+                &mut hub,
+                OTHER,
+                &[0x07, 0xB7, push_raw, spare_push_raw, 4],
+                due + 4,
+            ),
             None,
         );
-        steelseries_state(
-            &hub,
-            Presence::Online,
-            Some(push_level),
-            Charge::NotCharging,
+        assert_eq!(hub.snapshot().len(), 2);
+        let hs = by_key(&hub, &headset_key);
+        assert_eq!(
+            (hs.presence, hs.level, hs.charge, hs.via, hs.kind),
+            (
+                Presence::Online,
+                Some(Level::Percent(push_level)),
+                Charge::NotCharging,
+                Via::Receiver,
+                DeviceKind::Headset,
+            )
         );
+        let sp = by_key(&hub, &spare_key);
+        assert_eq!(
+            (sp.presence, sp.level, sp.charge, sp.via, sp.kind, sp.source),
+            (
+                Presence::Online,
+                Some(Level::Percent(spare_push_level)),
+                Charge::Charging,
+                Via::Usb,
+                DeviceKind::Other,
+                Source::Push,
+            )
+        );
+        assert_eq!(sp.name, format!("{} (Spare)", hs.name));
+        assert_eq!(hub.next_deadline(), None);
+
         let mut charged = frame;
         charged[6] = push_raw;
+        charged[7] = spare_b0_raw;
         charged[15] = 4;
         steelseries_sent(steelseries_input(&mut hub, RX, &charged, due + 5), None);
-        steelseries_state(&hub, Presence::Online, Some(push_level), Charge::Full);
+        let hs = by_key(&hub, &headset_key);
+        assert_eq!(
+            (hs.presence, hs.level, hs.charge),
+            (
+                Presence::Online,
+                Some(Level::Percent(push_level)),
+                Charge::Full
+            )
+        );
+        let sp = by_key(&hub, &spare_key);
+        assert_eq!(
+            (sp.presence, sp.level, sp.charge),
+            (
+                Presence::Online,
+                Some(Level::Percent(spare_b0_level)),
+                Charge::Charging,
+            )
+        );
+        assert_eq!(hub.next_deadline(), None);
+
+        let mut full_spare = charged;
+        full_spare[7] = if rid == 0x06 { 8 } else { 100 };
+        steelseries_sent(steelseries_input(&mut hub, RX, &full_spare, due + 6), None);
+        let sp = by_key(&hub, &spare_key);
+        assert_eq!(
+            (sp.presence, sp.level, sp.charge),
+            (Presence::Online, Some(Level::Percent(100)), Charge::Full)
+        );
+
         steelseries_sent(
-            steelseries_input(&mut hub, RX, &[0x07, 0xB5, 0, 0, 4], due + 6),
+            steelseries_input(&mut hub, RX, &[0x07, 0xB5, 0, 0, 4], due + 7),
             None,
         );
-        steelseries_state(&hub, Presence::Offline, Some(push_level), Charge::Unknown);
+        let hs = by_key(&hub, &headset_key);
+        assert_eq!(
+            (hs.presence, hs.level, hs.charge),
+            (
+                Presence::Offline,
+                Some(Level::Percent(push_level)),
+                Charge::Unknown
+            )
+        );
+        let sp = by_key(&hub, &spare_key);
+        assert_eq!(sp.presence, Presence::Online);
+
+        let mut removed = charged;
+        removed[7] = 0;
+        removed[14] = 4;
+        steelseries_sent(steelseries_input(&mut hub, RX, &removed, due + 8), None);
+        let sp = by_key(&hub, &spare_key);
+        assert_eq!(sp.presence, Presence::Offline);
+
         steelseries_sent(
-            steelseries_input(&mut hub, OTHER, &[0x07, 0xB5, 0, 0, 8], due + 7),
+            steelseries_input(&mut hub, OTHER, &[0x07, 0xB5, 0, 0, 8], due + 9),
             Some((rid, 64)),
         );
         steelseries_sent(
-            steelseries_input(&mut hub, RX, &[0x07, 0xB5, 0, 0, 8], due + 8),
+            steelseries_input(&mut hub, RX, &[0x07, 0xB5, 0, 0, 8], due + 10),
             None,
         );
         steelseries_sent(hub.handle(HubInput::Tick, 1_000_000), None);
+        assert_eq!(hub.snapshot().len(), 1);
+        assert_eq!(hub.snapshot()[0].key, headset_key);
         assert_eq!(hub.next_deadline(), None);
+    }
+}
+
+#[test]
+fn steelseries_station_tracks_spare_battery_while_headset_is_off() {
+    for (pid, interface, rid, low_raw, low_pct, mid_raw, mid_pct, full_raw) in [
+        (0x12E5, 4, 0x06, 1, 12, 4, 50, 8),
+        (0x2290, 3, 0x01, 5, 5, 50, 50, 100),
+    ] {
+        let mut hub = hub();
+        let group = steelseries_group(pid, interface, 64);
+        steelseries_sent(hub.handle(HubInput::GroupArrived(group), 0), None);
+        let due = hub.next_deadline().expect("station settle");
+        steelseries_sent(hub.handle(HubInput::Tick, due), Some((rid, 64)));
+        let frame = [
+            rid, 0xB0, 0, 0, 1, 0, 0xFF, low_raw, 8, 1, 2, 10, 3, 0, 4, 1,
+        ];
+        steelseries_sent(steelseries_input(&mut hub, RX, &frame, due + 1), None);
+        let snap = hub.snapshot();
+        assert_eq!(snap.len(), 1);
+        assert_eq!(
+            snap[0].key,
+            DeviceKey(format!("steelseries:{pid:04x}:spare"))
+        );
+        assert_eq!(snap[0].level, Some(Level::Percent(low_pct)));
+        assert_eq!(snap[0].charge, Charge::Charging);
+        assert_eq!(snap[0].via, Via::Usb);
+        assert_eq!(snap[0].kind, DeviceKind::Other);
+        assert_eq!(snap[0].presence, Presence::Online);
+        assert_eq!(snap[0].source, Source::Query);
+        assert_eq!(hub.next_deadline(), None);
+
+        steelseries_sent(
+            steelseries_input(&mut hub, OTHER, &[0x07, 0xB7, 0xFF, mid_raw, 0], due + 2),
+            None,
+        );
+        let snap = hub.snapshot();
+        assert_eq!(snap.len(), 1);
+        assert_eq!(snap[0].level, Some(Level::Percent(mid_pct)));
+        assert_eq!(snap[0].charge, Charge::Charging);
+        assert_eq!(snap[0].source, Source::Push);
+        assert_eq!(hub.next_deadline(), None);
+
+        steelseries_sent(
+            steelseries_input(
+                &mut hub,
+                OTHER,
+                &[0x07, 0xB7, 0xFF, full_raw, 0xFF],
+                due + 3,
+            ),
+            None,
+        );
+        let snap = hub.snapshot();
+        assert_eq!(snap.len(), 1);
+        assert_eq!(snap[0].level, Some(Level::Percent(100)));
+        assert_eq!(snap[0].charge, Charge::Full);
+        assert_eq!(snap[0].source, Source::Push);
+
+        steelseries_sent(
+            steelseries_input(&mut hub, OTHER, &[0x07, 0xB7, 0, 0, 1], due + 4),
+            None,
+        );
+        let snap = hub.snapshot();
+        assert_eq!(snap.len(), 1);
+        assert_eq!(snap[0].presence, Presence::Offline);
+        steelseries_sent(hub.handle(HubInput::Tick, 1_000_000), None);
+        assert!(hub.snapshot().is_empty());
+        assert_eq!(hub.next_deadline(), None);
+    }
+}
+
+#[test]
+fn steelseries_station_decouples_unexpected_spare_byte_from_headset_and_empty_bay() {
+    for (pid, interface, rid, bad_spare, hs_raw, hs_pct, sp_raw, sp_pct, hs_next, hs_next_pct) in [
+        (0x12E5, 4, 0x06, 9, 4, 50, 3, 37, 6, 75),
+        (0x2290, 3, 0x01, 101, 45, 45, 12, 12, 82, 82),
+    ] {
+        let mut hub = hub();
+        let group = steelseries_group(pid, interface, 64);
+        steelseries_sent(hub.handle(HubInput::GroupArrived(group), 0), None);
+        let due = hub.next_deadline().expect("station settle");
+        steelseries_sent(hub.handle(HubInput::Tick, due), Some((rid, 64)));
+
+        let empty_b0 = [rid, 0xB0, 0, 0, 1, 0, hs_raw, 0, 8, 1, 2, 10, 3, 0, 8, 8];
+        steelseries_sent(steelseries_input(&mut hub, RX, &empty_b0, due + 1), None);
+        assert_eq!(hub.snapshot().len(), 1);
+        steelseries_state(&hub, Presence::Online, Some(hs_pct), Charge::Discharging);
+
+        let startup_b0 = [
+            rid, 0xB0, 0, 0, 1, 0, hs_next, 0xFF, 8, 1, 2, 10, 3, 0, 8, 2,
+        ];
+        steelseries_sent(steelseries_input(&mut hub, RX, &startup_b0, due + 2), None);
+        assert_eq!(hub.snapshot().len(), 1);
+        steelseries_state(&hub, Presence::Online, Some(hs_next_pct), Charge::Charging);
+
+        let docked_b0 = [
+            rid, 0xB0, 0, 0, 1, 0, hs_raw, sp_raw, 8, 1, 2, 10, 3, 0, 8, 8,
+        ];
+        steelseries_sent(steelseries_input(&mut hub, RX, &docked_b0, due + 3), None);
+        assert_eq!(hub.snapshot().len(), 2);
+
+        let headset_key = DeviceKey(format!("steelseries:{pid:04x}"));
+        let spare_key = DeviceKey(format!("steelseries:{pid:04x}:spare"));
+        let by_key = |hub: &Hub, key: &DeviceKey| {
+            hub.snapshot()
+                .into_iter()
+                .find(|s| &s.key == key)
+                .expect("device in snapshot")
+        };
+
+        let bad_spare_b0 = [
+            rid, 0xB0, 0, 0, 1, 0, hs_next, bad_spare, 8, 1, 2, 10, 3, 0, 8, 2,
+        ];
+        steelseries_sent(
+            steelseries_input(&mut hub, RX, &bad_spare_b0, due + 4),
+            None,
+        );
+        let hs = by_key(&hub, &headset_key);
+        let sp = by_key(&hub, &spare_key);
+        assert_eq!(
+            (hs.presence, hs.level, hs.charge, hs.updated_ms),
+            (
+                Presence::Online,
+                Some(Level::Percent(hs_next_pct)),
+                Charge::Charging,
+                due + 4,
+            )
+        );
+        assert_eq!(
+            (sp.presence, sp.level, sp.charge, sp.updated_ms),
+            (
+                Presence::Online,
+                Some(Level::Percent(sp_pct)),
+                Charge::Charging,
+                due + 3,
+            )
+        );
+
+        steelseries_sent(
+            steelseries_input(
+                &mut hub,
+                OTHER,
+                &[0x07, 0xB7, hs_raw, bad_spare, 8],
+                due + 5,
+            ),
+            None,
+        );
+        let hs = by_key(&hub, &headset_key);
+        let sp = by_key(&hub, &spare_key);
+        assert_eq!(
+            (hs.level, hs.charge, hs.updated_ms),
+            (Some(Level::Percent(hs_pct)), Charge::Discharging, due + 5)
+        );
+        assert_eq!(
+            (sp.presence, sp.level, sp.charge, sp.updated_ms),
+            (
+                Presence::Online,
+                Some(Level::Percent(sp_pct)),
+                Charge::Charging,
+                due + 3,
+            )
+        );
+
+        steelseries_sent(
+            steelseries_input(&mut hub, OTHER, &[0x07, 0xB7, hs_next, 0xFF, 2], due + 6),
+            None,
+        );
+        let hs = by_key(&hub, &headset_key);
+        let sp = by_key(&hub, &spare_key);
+        assert_eq!(
+            (hs.level, hs.charge, hs.updated_ms),
+            (Some(Level::Percent(hs_next_pct)), Charge::Charging, due + 6)
+        );
+        assert_eq!(
+            (sp.presence, sp.level, sp.charge, sp.updated_ms),
+            (
+                Presence::Online,
+                Some(Level::Percent(sp_pct)),
+                Charge::Charging,
+                due + 3,
+            )
+        );
+        assert_eq!(hub.next_deadline(), None);
+        steelseries_sent(hub.handle(HubInput::Tick, 1_000_000), None);
     }
 }
 
@@ -935,7 +1218,7 @@ fn steelseries_rejects_malformed_or_foreign_frames_and_unmatched_roles() {
         let good = [rid, 0xB0, 0, 0, 1, 0, 4, 8, 8, 1, 2, 10, 3, 0, 8, 8];
         steelseries_sent(steelseries_input(&mut hub, RX, &good, 1), None);
         let original = hub.snapshot();
-        assert_eq!(original.len(), 1);
+        assert_eq!(original.len(), 2);
         assert!(steelseries_input(&mut hub, RX, &good[..15], 2).is_empty());
         for (offset, byte) in [
             (0, 7),
@@ -954,7 +1237,7 @@ fn steelseries_rejects_malformed_or_foreign_frames_and_unmatched_roles() {
         }
         for bytes in [
             &[0x07, 0xB7, 4, 0][..],
-            &[0x07, 0xB7, bad_level, 0, 4],
+            &[0x07, 0xB7, bad_level, 0xFF, 4],
             &[0x07, 0xB5, 0, 0],
             &[0x07, 0xB5, 0, 0, 0xFF],
             &[0x01, 0xB7, 4, 0, 2],
