@@ -21,6 +21,17 @@ pub enum EngineKind {
     Evision1a,
     #[serde(rename = "steelseries-mouse")]
     SteelseriesMouse,
+    #[serde(rename = "hyperx-legacy")]
+    HyperxLegacy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HyperxLegacyReport {
+    #[serde(rename = "hp-06ffbb")]
+    Hp06ffbb,
+    Ngenuity2Receiver,
+    Ngenuity2Cable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -167,6 +178,7 @@ pub struct DeviceEntry {
     pub sony: Option<SonyHeadsetReport>,
     pub evision: Option<EvisionForm>,
     pub steelseries_mouse: Option<SteelseriesMouseReport>,
+    pub hyperx_legacy: Option<HyperxLegacyReport>,
     pub quirks: Quirks,
 }
 
@@ -240,6 +252,7 @@ struct RawDevice {
     sony: Option<SonyHeadsetReport>,
     evision: Option<EvisionForm>,
     steelseries_mouse: Option<SteelseriesMouseReport>,
+    hyperx_legacy: Option<HyperxLegacyReport>,
     #[serde(default)]
     quirks: Quirks,
 }
@@ -264,6 +277,7 @@ const BUILTIN_FILES: &[&str] = &[
     include_str!("../catalog/sony.toml"),
     include_str!("../catalog/evision.toml"),
     include_str!("../catalog/steelseries_mice.toml"),
+    include_str!("../catalog/hyperx_legacy.toml"),
 ];
 
 impl Catalog {
@@ -320,6 +334,7 @@ impl Catalog {
                     sony: d.sony,
                     evision: d.evision,
                     steelseries_mouse: d.steelseries_mouse,
+                    hyperx_legacy: d.hyperx_legacy,
                     quirks: d.quirks,
                 })
             })
