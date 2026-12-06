@@ -78,7 +78,7 @@
 
 `crates/win/src/system/bluetooth.rs` reads local cached Windows PnP devnode properties without opening Bluetooth handles or initiating inquiries. Instance IDs (which can contain radio MAC addresses) are used only in-place during scanning and never retained in observations or diagnostics.
 
-- Uses `CM_Get_Device_ID_ListW` unfiltered (`CM_GETIDLIST_FILTER_NONE`, avoiding service filters that can create devnodes) and locates nodes with `CM_LOCATE_DEVNODE_NORMAL` (currently present in the device tree) vs `CM_LOCATE_DEVNODE_PHANTOM` (installed but absent, for cached metadata).
+- Uses `CM_Get_Device_ID_ListW` unfiltered (`CM_GETIDLIST_FILTER_NONE`, avoiding service filters that can create devnodes) and locates nodes with `CM_LOCATE_DEVNODE_NORMAL` (currently present in the device tree) vs `CM_LOCATE_DEVNODE_PHANTOM` (installed but absent, for cached metadata). Per-devnode Configuration Manager errors inside `read_node` / `collect_groups` skip only the failing devnode and mark the `Scan` as `incomplete` (`scan_with_status`), so `Source::reconcile_scan` emits healthy observations while preserving uncertain active peers and scheduling a retry instead of falsely emitting `SystemGone` (while `instance_ids` failures still fail the scan).
 - Reads `DEVPKEY_Device_ContainerId`, friendly name (skipping fallback raw-address names), `DEVPKEY_Bluetooth_ClassOfDevice`, `IsConnected` (checked only on the peer `DEV_` node because HOGP service nodes remain present when a pad is off), and the cached battery percentage key (`{104EA319-6EE2-4701-BD47-8DDBF425BBE5}`, pid 2).
 - **Phantom vs. present folding**: a present devnode's battery always beats a phantom devnode's frozen value (e.g., an old pairing's HFP node lingering in the same container); between nodes of equal presence, the lower value wins.
 - **BLE device kind**: BLE peers lack Class of Device, so `hid_node_usages` inspects `HardwareIds` (`UP:xxxx_U:yyyy`) and `MatchingDeviceId` on HID devnodes sharing the container (Generic Desktop usages `4`/`5` = controller, `2` = mouse, `6` = keyboard; game wins, mouse+keyboard fails closed to `None` -> `Other`).
@@ -99,5 +99,5 @@
 `crates/win/src/system/handover.rs` deduplicates rows when an Xbox controller switches between Bluetooth (`bt:`) and a USB cable (`pad:`), which share no container ID, PID, or address.
 
 - Pairs a controller row of one family departing and one of the other family arriving within `WINDOW_MS` (15 s, covering ~6 s Bluetooth reconnect plus the 4 s connect follow-up).
-- Pairing is 1-to-1: the departed row is hidden for the rest of its grace period; online rows are never hidden, and non-controller rows never pair.
+- Pairing is 1-to-1: the departed row is hidden for the rest of its grace period; online rows are never hidden, non-controller rows never pair, and a departing row prunes its own recent arrival record so an already-unplugged device cannot later hide another family's departure.
 - Purely operates on published snapshots without touching any device.

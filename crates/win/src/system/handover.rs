@@ -51,6 +51,7 @@ impl Handover {
             .collect();
         for (key, &family) in &self.online {
             if !online.contains_key(key) {
+                self.arrived.retain(|event| event.key != *key);
                 self.departed.push(Event {
                     key: key.clone(),
                     family,
@@ -282,6 +283,30 @@ mod tests {
                 4_000,
             ),
             visible(&[(BT, Online), (USB, Online), (USB_2, Online)])
+        );
+    }
+
+    #[test]
+    fn departing_arrived_device_cannot_hide_unrelated_later_departure() {
+        let mut handover = Handover::default();
+        publish(&mut handover, vec![pad(BT, Online)], 0);
+        publish(
+            &mut handover,
+            vec![pad(BT, Online), pad(USB, Online)],
+            20_000,
+        );
+        publish(
+            &mut handover,
+            vec![pad(BT, Online), pad(USB, Offline)],
+            22_000,
+        );
+        assert_eq!(
+            publish(
+                &mut handover,
+                vec![pad(BT, Offline), pad(USB, Offline)],
+                23_500,
+            ),
+            visible(&[(BT, Offline), (USB, Offline)])
         );
     }
 }
