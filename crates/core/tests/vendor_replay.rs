@@ -4949,4 +4949,69 @@ fn corsair_bragi_headset_hw_get_push_and_offline_replay() {
     );
     assert_eq!(cable_hub.snapshot()[0].level, Some(Level::Percent(90)));
     assert_eq!(cable_hub.snapshot()[0].charge, Charge::Discharging);
+
+    let passive_xt = HidGroup {
+        id: GroupId(17),
+        collections: vec![Collection {
+            id: CMD,
+            vid: 0x1B1C,
+            pid: 0x0A64,
+            usage_page: 0xFF42,
+            usage: 0x0001,
+            interface: Some(3),
+            input_len: 64,
+            input_report_05: None,
+            output_len: 64,
+            feature_len: 0,
+            product: "Corsair Virtuoso RGB Wireless XT".to_string(),
+        }],
+    };
+    let mut passive_hub = Hub::new(Catalog::builtin(), Policy::default());
+    assert!(
+        passive_hub
+            .handle(HubInput::GroupArrived(passive_xt), 0)
+            .is_empty()
+    );
+    let mut settle_chg = vec![0u8; 64];
+    settle_chg[..6].copy_from_slice(&[0x03, 0x01, 0x01, 0x10, 0x00, 0x01]);
+    assert!(
+        passive_hub
+            .handle(
+                HubInput::Report {
+                    collection: CMD,
+                    origin: ReportOrigin::Input,
+                    bytes: settle_chg,
+                },
+                50,
+            )
+            .is_empty()
+    );
+    let mut slot1_charge = vec![0u8; 64];
+    slot1_charge[..4].copy_from_slice(&[0x02, 0x09, 0x02, 0x10]);
+    assert_eq!(
+        passive_hub.handle(HubInput::Tick, 100),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: slot1_charge,
+            deadline: None,
+            set_id: None,
+        }]
+    );
+    let mut push_batt_80 = vec![0u8; 64];
+    push_batt_80[..7].copy_from_slice(&[0x03, 0x01, 0x01, 0x0F, 0x00, 0x20, 0x03]);
+    assert_eq!(
+        passive_hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: push_batt_80,
+            },
+            120,
+        ),
+        [HubOutput::StateChanged]
+    );
+    assert_eq!(passive_hub.snapshot()[0].level, Some(Level::Percent(80)));
+    assert_eq!(passive_hub.snapshot()[0].charge, Charge::Charging);
+    assert_eq!(passive_hub.snapshot()[0].source, Source::Push);
 }

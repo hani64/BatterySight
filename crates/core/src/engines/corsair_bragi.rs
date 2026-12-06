@@ -264,8 +264,9 @@ impl CorsairBragiEngine {
         if self.pending.as_ref().is_some_and(|p| now <= p.reply_until) {
             return Vec::new();
         }
-        self.pending = None;
-        self.pending_charge = None;
+        if self.pending.take().is_some() {
+            self.pending_charge = None;
+        }
         let (phase, bytes) = if budget >= 2 {
             (Phase::Charge, self.mode.charge_request().to_vec())
         } else {
