@@ -673,7 +673,7 @@ source = "Linux hid-logitech-hidpp"
     }
 
     #[test]
-    fn hyperx_universal_allowlists_only_the_unrouted_50_02_output() {
+    fn hyperx_universal_allowlists_only_the_unrouted_50_02_and_52_01_outputs() {
         use crate::engine::write_allowed;
         use crate::hid::ReportKind;
         use crate::scheduler::GrantId;
@@ -698,17 +698,20 @@ source = "Linux hid-logitech-hidpp"
                 bytes[1] = subreport;
                 assert_eq!(
                     allowed(role, ReportKind::Output, &bytes),
-                    (command, subreport) == (0x50, 2),
+                    matches!((command, subreport), (0x50, 2) | (0x52, 1)),
                 );
             }
         }
-        bytes[..2].copy_from_slice(&[0x50, 2]);
-        assert!(!allowed(role, ReportKind::GetFeature, &bytes));
-        assert!(!allowed(role, ReportKind::SetFeature, &bytes));
-        assert!(!allowed(CollectionRole(2), ReportKind::Output, &bytes));
-        assert!(!allowed(role, ReportKind::Output, &bytes[..63]));
-        bytes[63] = 1;
-        assert!(!allowed(role, ReportKind::Output, &bytes));
+        for prefix in [[0x50, 2], [0x52, 1]] {
+            bytes = [0; 64];
+            bytes[..2].copy_from_slice(&prefix);
+            assert!(!allowed(role, ReportKind::GetFeature, &bytes));
+            assert!(!allowed(role, ReportKind::SetFeature, &bytes));
+            assert!(!allowed(CollectionRole(2), ReportKind::Output, &bytes));
+            assert!(!allowed(role, ReportKind::Output, &bytes[..63]));
+            bytes[63] = 1;
+            assert!(!allowed(role, ReportKind::Output, &bytes));
+        }
     }
 
     #[test]

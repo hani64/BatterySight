@@ -72,8 +72,9 @@
 | HyperX Cloud III Wireless | Dongle, 03F0: 05B7, 0C9D, 0FCC | Headset reports; asked only when found, on resume, "Refresh now" (never during use: it would reset its auto power-off) |
 | HyperX Cloud II Core Wireless | Dongle, 03F0: 0995 | As Cloud III |
 | HyperX Cloud Alpha Wireless | Dongle, 03F0: 098D | As Cloud III, plus while sound is audible, at the "Check battery while in use" interval |
-| HyperX Cloud Alpha 2 Wireless | Dongle, 03F0: 08BE | Asked at most once per link-up, only if it has not reported within 2 s |
+| HyperX Cloud Alpha 2 Wireless | Dongle, 03F0: 08BE | Probes dongle link state (`52 01`) when found, on resume, and "Refresh now" (reading battery only when linked), and at most once per link-up if it has not reported within 2 s |
 | HyperX Pulsefire Haste 2 Wireless | Receiver, 03F0: 0F98 | As Cloud Alpha 2 |
+| HyperX Cloud III S Wireless | Dongle, 03F0: 06BE, 02CC | Headset reports; asked when found, on resume, "Refresh now" |
 | Pulsar Fusion2 1K, 8K | Receiver, 3710: 5402, 5403 | Mouse reports on link-up; asked when found, on resume, "Refresh now", once on a silent link-up, and while linked at the "Check battery while in use" interval (default 10 min, min 1 min) |
 | Pulsar Feinmann 8K | Receiver, 3710: 5404 | Asked only when found, on resume, "Refresh now" |
 | Rapoo VT7, VT2 Pro Max, VT9 Pro V2, VT1 SE, VT7 SE, VT9 Pro (1st gen, 185A), VT3 Pro | Receiver/cable, 24AE: 1413/4613, 1423, 14A9/46A9, 1A11/4A11, 1A00/4A00, 1205, 185A, 1215/4415 | Never asked: listens to the status the mouse sends while used; asleep after 60 s without one. No charging state |

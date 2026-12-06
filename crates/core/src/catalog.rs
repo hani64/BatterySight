@@ -49,6 +49,7 @@ pub enum HyperxReport {
     Hx66,
     Alpha21bb,
     Universal,
+    Ngenuity3,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
