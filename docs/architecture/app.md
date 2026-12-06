@@ -4,7 +4,7 @@
 
 `crates/app/src/main.rs` wires startup and CLI dispatch:
 
-- `run_cli` handles `--list`, `--dump`, and `--capture` before the single-instance mutex and before opening the store, so CLI tools work alongside a running BatterySight instance. `--dump` and `--capture` add no trace lines; `--list` logs like the app.
+- `run_cli` handles `--version`/`-V`, `--help`/`-h` (`cli_info`), `--list`, `--dump`, and `--capture` before the single-instance mutex and before opening the store, so CLI tools work alongside a running BatterySight instance. `--version`, `--help`, `--dump`, and `--capture` add no trace lines; `--list` logs like the app.
 - `attach_parent_console` attaches a GUI-subsystem process to its parent console while preserving any redirected file/pipe `stdout`/`stderr` handles.
 - `SingleInstance` acquires the per-session named mutex `Local\BatterySight` on the main thread. Hidden flag `--takeover` (used by the widget watchdog relaunch) waits up to `TAKEOVER_WAIT_MS` for the exiting instance to release it.
 - Loads `settings.toml`, `history.tsv`, and the Windows autostart state before creating any window so brief disk/registry I/O never runs while sharing Explorer's input queue.

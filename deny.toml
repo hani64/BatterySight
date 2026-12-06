@@ -1,10 +1,19 @@
-# cargo-deny: run `cargo deny check bans sources advisories` (CI runs bans and sources on
-# every PR; advisories weekly and when Cargo.lock changes).
+# cargo-deny: run `cargo deny check bans licenses sources advisories` (CI runs bans,
+# licenses, and sources on every PR; advisories weekly and when Cargo.lock changes).
 
 [graph]
 targets = ["x86_64-pc-windows-msvc"]
 
 [advisories]
+
+[licenses]
+allow = [
+    "GPL-3.0-only",
+    "MIT",
+    "Apache-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+]
 
 [bans]
 multiple-versions = "warn"

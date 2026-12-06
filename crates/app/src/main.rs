@@ -22,6 +22,12 @@ use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingl
 use windows::core::w;
 
 const TAKEOVER_WAIT_MS: u32 = 10_000;
+const VERSION_TEXT: &str = concat!("batterysight ", env!("CARGO_PKG_VERSION"));
+const HELP_TEXT: &str = concat!(
+    "batterysight ",
+    env!("CARGO_PKG_VERSION"),
+    "\n\nUsage:\n  batterysight [OPTIONS]\n\nOptions:\n  --tray-only                 Start with notification-area icons instead of the taskbar widget\n  --list                      Print discovered devices and battery levels, then exit\n  --dump                      List HID collections and Bluetooth devices, then exit\n  --capture <VID:PID> <MIN>   Record vendor HID input reports for 1-60 minutes, then exit\n  -V, --version               Print version and exit\n  -h, --help                  Print this help message and exit"
+);
 
 fn main() {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -93,7 +99,33 @@ fn dispatch(
     Err(acquire(args.iter().any(|arg| arg == "--takeover")))
 }
 
+fn cli_info(args: &[OsString]) -> Option<(i32, &'static str)> {
+    let first = args.first()?.to_str()?;
+    match first {
+        "--version" | "-V" => Some(if args.len() == 1 {
+            (0, VERSION_TEXT)
+        } else {
+            (2, "usage: batterysight --version")
+        }),
+        "--help" | "-h" => Some(if args.len() == 1 {
+            (0, HELP_TEXT)
+        } else {
+            (2, "usage: batterysight --help")
+        }),
+        _ => None,
+    }
+}
+
 fn run_cli(args: &[OsString]) -> Option<i32> {
+    if let Some((code, text)) = cli_info(args) {
+        attach_parent_console();
+        if code == 0 {
+            println!("{text}");
+        } else {
+            eprintln!("{text}");
+        }
+        return Some(code);
+    }
     if args.first().is_some_and(|arg| arg == "--list") {
         batterysight_win::trace::enable();
         attach_parent_console();
@@ -149,5 +181,34 @@ mod tests {
         });
         assert!(matches!(outcome, Err(None)));
         assert_eq!(asked, Some(true));
+    }
+
+    #[test]
+    fn version_and_help_are_parsed_and_dispatched_before_single_instance() {
+        let running = |_: bool| -> Option<SingleInstance> {
+            panic!("the single-instance mutex was consulted for an info flag")
+        };
+        for flag in ["--version", "-V"] {
+            let args = [OsString::from(flag)];
+            let (code, text) = cli_info(&args).expect("version flag");
+            assert_eq!(code, 0);
+            assert_eq!(text, format!("batterysight {}", env!("CARGO_PKG_VERSION")));
+            assert!(matches!(dispatch(&args, running), Ok(0)));
+        }
+        for flag in ["--help", "-h"] {
+            let args = [OsString::from(flag)];
+            let (code, text) = cli_info(&args).expect("help flag");
+            assert_eq!(code, 0);
+            assert!(text.contains("--list"));
+            assert!(text.contains("--version"));
+            assert!(text.contains("--tray-only"));
+            assert!(matches!(dispatch(&args, running), Ok(0)));
+        }
+        for bad in [&["--version", "extra"][..], &["--help", "extra"]] {
+            let args: Vec<OsString> = bad.iter().map(OsString::from).collect();
+            assert_eq!(cli_info(&args).map(|(c, _)| c), Some(2));
+            assert!(matches!(dispatch(&args, running), Ok(2)));
+        }
+        assert_eq!(cli_info(&[OsString::from("--tray-only")]), None);
     }
 }
