@@ -1,5 +1,3 @@
-//! Local Windows device observations, independent of HID engine grants.
-
 pub mod bluetooth;
 pub(crate) mod handover;
 pub mod xbox;
@@ -8,17 +6,14 @@ use std::collections::BTreeSet;
 
 use crate::hid_enum::interface_list;
 
-/// The bus a HID collection's devnode is enumerated on, from its interface path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HidBus {
-    /// `HID#VID_…`: the USB HID class driver's naming.
     Usb,
-    /// `HID#{00001124-…}` (Classic HID profile) or `HID#{00001812-…}` (HID over GATT).
+
     Bluetooth,
     Other,
 }
 
-/// Classifies `path` (UTF-16, NUL optional) without opening anything.
 pub(crate) fn hid_bus(path: &[u16]) -> HidBus {
     let end = path
         .iter()
@@ -42,7 +37,6 @@ pub(crate) fn hid_bus(path: &[u16]) -> HidBus {
     }
 }
 
-/// The hex digits after `tag` (`vid` or `pid`, then `_` or `&`) in a lowercase path segment.
 fn hex_after<'a>(segment: &'a str, tag: &str) -> Option<&'a str> {
     let start = segment
         .match_indices(tag)
@@ -56,19 +50,15 @@ fn hex_after<'a>(segment: &'a str, tag: &str) -> Option<&'a str> {
     Some(&rest[..end])
 }
 
-/// What a HID path's hardware segment says about its vendor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PathVendor {
-    /// A USB-IF VID and PID: `vid_045e&pid_0b12` (USB), `vid&0002045e_pid&02e0`
-    /// (Classic) or `vid&02045e_pid&0b13` (LE).
     Product(u16, u16),
-    /// A Bluetooth SIG company identifier (source `0001`/`01`).
+
     SigCompany(u16),
-    /// No VID token, a zero or unknown source, or no readable PID.
+
     Unknown,
 }
 
-/// Parses a lowercase HID path's hardware segment (between its first and second `#`).
 pub(crate) fn path_vendor(hardware: &str) -> PathVendor {
     let Some(vid) = hex_after(hardware, "vid") else {
         return PathVendor::Unknown;
@@ -92,14 +82,10 @@ pub(crate) fn path_vendor(hardware: &str) -> PathVendor {
     }
 }
 
-/// The USB-IF VID:PIDs of the present HID interfaces, from Configuration Manager's path
-/// text alone: nothing is opened. `None` when Configuration Manager cannot list them.
 pub fn present_products() -> Option<BTreeSet<(u16, u16)>> {
     interface_list().map(|list| products_in(&list))
 }
 
-/// The USB-IF VID:PIDs in the hardware segments of `list` (NUL-separated paths); paths
-/// without one (a Bluetooth SIG company, no VID, an unreadable PID) are skipped.
 fn products_in(list: &[u16]) -> BTreeSet<(u16, u16)> {
     list.split(|&unit| unit == 0)
         .filter_map(|path| {
@@ -131,8 +117,6 @@ mod tests {
             r"\\?\HID#VID_046D&PID_C547&MI_02&Col01#7&2&0&0000#{4d1e55b2}",
             r"\\?\HID#VID_046D&PID_C547&MI_02&Col02#7&2&0&0001#{4d1e55b2}",
             r"\\?\hid#{00001124-0000-1000-8000-00805f9b34fb}_vid&0002045e_pid&02e0#1&2&0&0000#{4d1e55b2}",
-            // No product: a SIG company, no VID token, an unreadable PID, a VID in the
-            // instance segment only.
             r"\\?\HID#{00001124-0000-1000-8000-00805f9b34fb}_VID&0001004c_PID&1234#1&2&0&0000#{4d1e55b2}",
             r"\\?\HID#ConvertedDevice&Col01#1&2&0&0000#{4d1e55b2}",
             r"\\?\HID#VID_1038&PID_XYZ#1&2&0&0000#{4d1e55b2}",

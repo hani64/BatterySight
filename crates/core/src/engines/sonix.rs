@@ -1,5 +1,3 @@
-//! Pulsar SONiX report-0 mailbox and (Fusion2) report-5 events.
-
 use crate::catalog::{CollectionSelector, DeviceEntry, EngineKind};
 use crate::engine::{Action, BytePattern, Engine, FeatureSetId, WriteRule};
 use crate::hid::{
@@ -16,18 +14,17 @@ pub(super) const FEATURE_ID: u8 = 0;
 const FEATURE_LEN: usize = 65;
 const CHECK_MS: Ms = 20;
 const TRANSACTION_MS: Ms = 1_000;
-// Includes the preflight GET (at time zero), subsequent GETs, and at most two SETs.
+
 pub(crate) const OPERATION_BUDGET: u16 = (TRANSACTION_MS / CHECK_MS) as u16 + 2;
 const RESET_MS: Ms = 40;
-// Leave the documented recovery room for the same transaction, not a fresh deadline.
+
 const RESEND_ROOM_MS: Ms = 350;
 const EDGE_GRACE_MS: Ms = 2_000;
 const MIN_QUERY_GAP_MS: Ms = 60_000;
 
 const BATTERY_ECHO: [u8; 3] = [0x08, 0x81, 0x01];
 const GET_MAILBOX: [u8; FEATURE_LEN] = [FEATURE_ID; FEATURE_LEN];
-// Research §8.2: Windows ID byte, then 64 wire bytes. The little-endian sum
-// of wire bytes 0..62 is 0x008A, not a checksum over the Windows prefix.
+
 const READ_BATTERY: [u8; FEATURE_LEN] = {
     let [category, register, sub] = BATTERY_ECHO;
     let mut report = GET_MAILBOX;
@@ -58,7 +55,6 @@ struct WakeGrace {
 }
 
 struct Query {
-    // A completed response may be latched in the shared mailbox before our SET.
     preflight: [u8; FEATURE_LEN],
     matched_busy: bool,
     reset_since: Option<Ms>,
@@ -76,7 +72,7 @@ struct Transaction {
     grant: GrantId,
     until: Ms,
     io: MailboxIo,
-    /// No SET before the preflight GET finds a known nonbusy buffer.
+
     query: Option<Query>,
 }
 
@@ -89,8 +85,7 @@ pub(super) struct SonixEngine {
     registered: bool,
     grace: Option<WakeGrace>,
     transaction: Option<Transaction>,
-    // A link-down cancels the conversation, but an already submitted overlapped
-    // GET may still complete. Don't open a new conversation before its deadline.
+
     quiet_until: Ms,
 }
 
@@ -228,7 +223,7 @@ impl SonixEngine {
             via: new.then_some(Via::Receiver),
             level: level.map(Level::Percent),
             millivolts: None,
-            // A newly registered receiver cannot vouch for the previous owner's charge.
+
             charge: charge.or(new.then_some(Charge::Unknown)),
             presence: Some(presence),
             source,
@@ -238,7 +233,7 @@ impl SonixEngine {
             Action::Register {
                 key: self.key.clone(),
                 caps: Capabilities {
-                    pushes_battery: false, // 05 07 at wake/cable, not proven on each change.
+                    pushes_battery: false,
                     query_wakes: false,
                     audio: false,
                     awake_signal: self.events.is_some(),
@@ -269,8 +264,6 @@ impl SonixEngine {
     fn input(&mut self, bytes: &[u8], now: Ms) -> Vec<Action> {
         match bytes {
             [0x05, 0x07, charge @ 0..=1, level @ 0..=100, 1, ..] => {
-                // A valid push before dispatch makes the fallback unnecessary. Only the
-                // actual link edge below can arm it, or admit later level-triggered reads.
                 self.grace = None;
                 let charge = if *charge == 1 {
                     Charge::Charging
@@ -287,7 +280,6 @@ impl SonixEngine {
                 });
                 vec![
                     self.observe(Presence::Online, None, None, Source::Push),
-                    // Get authority on the edge itself; the timer can only spend it.
                     Action::Connected(self.key.clone()),
                 ]
             }
@@ -325,8 +317,6 @@ impl SonixEngine {
 
         let mut send = false;
         match transaction.query.as_mut() {
-            // The preflight may be looking at someone else's completed or pending request.
-            // It never supplies a battery value or a link-down result.
             None if check_at < transaction.until
                 && (matches!(*status, 0x01 | 0x05) || bytes == GET_MAILBOX) =>
             {
@@ -350,7 +340,6 @@ impl SonixEngine {
                     }
                     (0x01, true) if !stale_terminal => match level {
                         0..=100 => {
-                            // Reachability is not an input edge and cannot arm the fallback.
                             self.linked = self.events.is_some();
                             return vec![self.observe(
                                 Presence::Online,
@@ -363,7 +352,6 @@ impl SonixEngine {
                         _ => query.reset_since = None,
                     },
                     (0x02, _) => {
-                        // Any busy report blocks a SET. Only ours proves this command ran.
                         query.matched_busy = matched;
                         query.reset_since = None;
                     }
@@ -444,7 +432,6 @@ impl Engine for SonixEngine {
     }
 
     fn group_one_shots(&self) -> bool {
-        // Feinmann has no verified wake event to clear a previous terminal 05.
         self.events.is_none()
     }
 
@@ -532,7 +519,6 @@ impl Engine for SonixEngine {
             && self.transaction.is_none()
             && let Some((grant, expires)) = grant
         {
-            // A late Tick cannot revive an old edge or give it another full second.
             let until = expires.min(at.saturating_add(TRANSACTION_MS));
             return self.begin(grant, until, now);
         }

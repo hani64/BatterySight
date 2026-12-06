@@ -1,5 +1,3 @@
-//! HyperX HX66, Cloud Alpha 21 BB and NGENUITY universal receivers.
-
 use crate::catalog::{CollectionSelector, DeviceEntry, EngineKind, HyperxReport};
 use crate::engine::{Action, BytePattern, Engine, WriteRule};
 use crate::hid::{
@@ -96,8 +94,6 @@ impl HyperxReport {
     }
 
     fn decode_legacy(self, bytes: &[u8]) -> Option<(Option<Query>, Event)> {
-        // Replies and pushes have different selectors, even on the same open handle.
-        // Only documented fields are read; e.g. Alpha's 0B has opaque trailing bytes.
         use Event::{Battery, Charging, Link, Mute};
         Some(match (self, bytes) {
             (Self::Hx66, [0x66, 0x82, state @ (0 | 1), ..]) => {
@@ -109,7 +105,7 @@ impl HyperxReport {
                 let millivolts = u16::from_be_bytes([*hi, *lo]);
                 let event = if millivolts == 0 {
                     if !reply {
-                        return None; // The off burst includes a zero-voltage battery push.
+                        return None;
                     }
                     Link(false)
                 } else if *level <= 100 {
@@ -278,10 +274,7 @@ impl HyperxEngine {
     }
 
     fn universal_input(&mut self, bytes: &[u8], now: Ms) -> Vec<Action> {
-        // Only dedicated target zero is admitted. Do not mask the routing bits.
-        // FF ACKs/NACKs are not a battery response and never advance this state.
         match bytes {
-            // Another handle's link-status reply can disprove a link, never establish one.
             [0xFB, 0x0A, state @ (0 | 1), ..] | [0x53, 0x01, state @ 0, ..] => {
                 let up = *state == 1;
                 if self.online == up {
@@ -293,7 +286,6 @@ impl HyperxEngine {
                 });
                 self.observe(Event::Link(up), Source::Push)
                     .into_iter()
-                    // Obtain authority on this input edge, but only consume it at grace expiry.
                     .chain(up.then(|| Action::Connected(self.group_key.clone())))
                     .collect()
             }
@@ -305,7 +297,7 @@ impl HyperxEngine {
                     3 | 0xFF => Charge::Unknown,
                     _ => return Vec::new(),
                 };
-                // Push and reply share the same frame, with no transaction ID.
+
                 let source = match self.wake {
                     Some(Wake::Grace { at, .. }) if now <= at => Source::Push,
                     Some(Wake::Reply { until }) if now <= until => Source::Query,
@@ -356,7 +348,7 @@ impl HyperxEngine {
                 }
                 (None, None, Some(value))
             }
-            Event::Mute => return None, // The battery model has no mute state.
+            Event::Mute => return None,
         };
         Some(self.update(level, millivolts, charge, source))
     }
@@ -467,8 +459,7 @@ impl Engine for HyperxEngine {
         else {
             return Vec::new();
         };
-        // Same-selector traffic from another open handle is indistinguishable. It can
-        // satisfy this step only once, never open (or extend/restart) a grant.
+
         self.pending = None;
         let mut actions: Vec<_> = self.observe(event, Source::Query).into_iter().collect();
         let next = match (self.report, event) {

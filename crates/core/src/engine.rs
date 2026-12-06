@@ -1,29 +1,17 @@
-//! Protocol engines: one per HID group, sans-IO.
-//!
-//! An engine turns reports into [`Action`]s and may only write to a device
-//! under a [`Grant`] handed to it by the hub. It never reads a clock or
-//! touches a handle; the hub decides what reaches the device.
-
 use crate::engines::hidpp::frame::{self, FIRST_REGISTER_SUB_ID, LONG, SHORT};
 use crate::hid::{CollectionId, CollectionRole, ReportKind, ReportOrigin};
 use crate::model::{DeviceKey, DeviceUpdate, Presence};
 use crate::scheduler::{Capabilities, Grant, GrantId};
 use crate::time::Ms;
 
-/// Identifies a feature SET within its grant. Successive SETs in the same
-/// transaction are issued on different ticks, and each has its own completion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FeatureSetId {
     pub grant: GrantId,
     pub issued_ms: Ms,
 }
 
-/// What an engine asks the hub to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Write `bytes` to `collection`, charged to `grant`; dropped if the grant does not admit it.
-    /// For feature operations, `deadline` is the absolute end of this transaction. Output
-    /// reports use `None`; their engine tracks any answer in its own state.
     Send {
         grant: GrantId,
         collection: CollectionId,
@@ -31,42 +19,36 @@ pub enum Action {
         bytes: Vec<u8>,
         deadline: Option<Ms>,
     },
-    /// Start tracking a device discovered behind this engine's group. `wpid` is the
-    /// wireless product id of a device behind a receiver, when the receiver reported one.
-    /// The hub looks a device registered `via` a receiver up by `wpid` only (none: the
-    /// vendor family), any other device by the group's USB product id.
+
     Register {
         key: DeviceKey,
         caps: Capabilities,
         initial: DeviceUpdate,
         wpid: Option<u16>,
     },
-    /// This group no longer serves the device (e.g. unpaired); with no other
-    /// group serving it, its entry goes offline.
+
     Unregister(DeviceKey),
-    /// New reading or presence for a registered device.
+
     Update(DeviceUpdate),
-    /// Presence without a new battery sample or a grant. Offline clears charge.
-    Presence { key: DeviceKey, presence: Presence },
-    /// The device sleeps or lost its link: stop asking it.
+
+    Presence {
+        key: DeviceKey,
+        presence: Presence,
+    },
+
     Asleep(DeviceKey),
-    /// A link to `key` (a device or this engine's group key) was established: the hub
-    /// requests [`Trigger::Connected`](crate::scheduler::Trigger::Connected) for it.
+
     Connected(DeviceKey),
-    /// A fresh device-originated sign of activity, not a battery reading. Only
-    /// accepted from the current owner's routed input report.
+
     Awake(DeviceKey),
-    /// The group's discovery registered nothing and is due again: the hub requests
-    /// [`Trigger::Rediscovery`](crate::scheduler::Trigger::Rediscovery) on the group key
-    /// while the group has no registered device.
+
     Rediscover,
-    /// The group's discovery ended without registering a device. The engine reports
-    /// [`Action::Rediscover`] at `retry_at`; `None` means it gave up until the next
-    /// arrival, resume or refresh.
-    DiscoveryFailed { retry_at: Option<Ms> },
+
+    DiscoveryFailed {
+        retry_at: Option<Ms>,
+    },
 }
 
-/// A documented payload, including its report ID when numbered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BytePattern {
     Exact(&'static [u8]),
@@ -79,7 +61,6 @@ pub enum HidppTarget {
     Device,
 }
 
-/// The HID++ destination, with the engine's local key if the device is known.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HidppDestination<'a> {
     Receiver,
@@ -114,7 +95,6 @@ pub enum HidppRegisterParams {
     EnableNotification { byte: usize, mask: u8 },
 }
 
-/// The complete forms of commands an engine may issue. A grant is still required.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriteRule {
     Bytes {
@@ -123,14 +103,14 @@ pub enum WriteRule {
         wire_len: usize,
         pattern: BytePattern,
     },
-    /// HID++ 2.0 output, addressed to a device (not the receiver itself).
+
     HidppFeature {
         role: CollectionRole,
         feature: u16,
         function: u8,
         params: HidppFeatureParams,
     },
-    /// HID++ 1.0 output.
+
     HidppRegister {
         role: CollectionRole,
         target: HidppTarget,
@@ -140,8 +120,6 @@ pub enum WriteRule {
     },
 }
 
-/// The HID++ payload following the report ID: destination, command, address, and
-/// three parameters. Our long requests use the same parameters as short ones.
 fn hidpp_fields(kind: ReportKind, bytes: &[u8]) -> Option<(u8, u8, u8, [u8; 3])> {
     if kind != ReportKind::Output {
         return None;
@@ -265,11 +243,8 @@ pub(crate) fn write_allowed<'a>(
 }
 
 pub trait Engine {
-    /// Scheduler key for conversations with the group itself (e.g. a receiver).
     fn group_key(&self) -> DeviceKey;
 
-    /// Arrival, resume and refresh can query the group itself even if its radio
-    /// device is not registered or linked. Used by dongles answering for themselves.
     fn group_one_shots(&self) -> bool {
         false
     }
@@ -282,7 +257,7 @@ pub trait Engine {
         bytes: &[u8],
         now: Ms,
     ) -> Vec<Action>;
-    /// Transport confirmed this SET; it is not an input report or a GET reply.
+
     fn on_feature_set_complete(
         &mut self,
         _collection: CollectionId,
@@ -291,15 +266,12 @@ pub trait Engine {
     ) -> Vec<Action> {
         Vec::new()
     }
-    /// `bytes`, a write this engine proposed on `collection`, never went out: the hub
-    /// refused it or the transport could not start it. The request it carries stays the
-    /// engine's to time out.
+
     fn on_write_not_sent(&mut self, _collection: CollectionId, _bytes: &[u8]) {}
     fn on_tick(&mut self, now: Ms) -> Vec<Action>;
-    /// When `on_tick` next needs to run, if ever.
+
     fn next_deadline(&self) -> Option<Ms>;
 
-    /// No commands are allowed unless the engine declares them explicitly.
     fn allowed_writes(&self) -> &'static [WriteRule] {
         &[]
     }
@@ -308,22 +280,18 @@ pub trait Engine {
         None
     }
 
-    /// Resolves a valid HID++ wire destination within this group.
     fn hidpp_destination(&self, _device_index: u8) -> Option<HidppDestination<'_>> {
         None
     }
 
-    /// Resolves a feature only from the mapping for this destination.
     fn feature_id_for_index(&self, _device_index: u8, _feature_index: u8) -> Option<u16> {
         None
     }
 
-    /// The current offset for an in-flight HID++ name request.
     fn hidpp_name_offset(&self, _grant: GrantId, _device_index: u8) -> Option<u8> {
         None
     }
 
-    /// Unmodified flags from the matched read for an in-flight notification SET.
     fn hidpp_notification_read(&self, _grant: GrantId, _device_index: u8) -> Option<[u8; 3]> {
         None
     }

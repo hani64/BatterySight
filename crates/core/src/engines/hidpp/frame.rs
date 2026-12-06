@@ -1,38 +1,13 @@
-//! HID++ request framing and reply matching.
-//!
-//! Report ids and error markers are the values the Linux kernel driver
-//! `drivers/hid/hid-logitech-hidpp.c` uses: `REPORT_ID_HIDPP_SHORT` (0x10,
-//! 7 bytes), `REPORT_ID_HIDPP_LONG` (0x11, 20 bytes), `HIDPP_ERROR` (0x8f,
-//! the HID++ 1.0 error sub-id) and `HIDPP20_ERROR` (0xff, the HID++ 2.0
-//! error feature index).
-//!
-//! Every frame is `[report_id, device_index, sub_id | feature_index,
-//! address | function<<4 | software_id, params…]`. HID++ 2.0 devices echo the
-//! requester's software id in the low nibble of byte 3; as Solaar does, we
-//! send a non-zero id so our replies can be told apart from other software's
-//! and from device notifications (which carry software id 0).
-//!
-//! Nothing else in a reply names its request: every root getFeature answer
-//! is `[report_id, device_index, 0x00, 0x0B, feature_index…]` whichever feature was asked for. So an
-//! engine moves on to the next of [`SW_IDS`] whenever it gives up on a request,
-//! and a reply that comes after its request timed out cannot be taken for a
-//! later one's. It skips any of them it has seen on another program's replies
-//! ([`feature_sw_id`]): Windows hands every reader of a device all its reports.
-
 use std::ops::RangeInclusive;
 
-/// Software id of the first HID++ 2.0 request an engine sends.
 pub const SW_ID: u8 = 0x0B;
-/// The software ids we send with, in turn. 0x0 marks notifications and another HID++
-/// client on the PRO X Wireless dongle uses 0xF (owner capture 2026-11-24).
+
 pub const SW_IDS: RangeInclusive<u8> = SW_ID..=0x0E;
 
-/// Whether `sw_id` (the low nibble of byte 3) is one of ours.
 pub fn is_ours(sw_id: u8) -> bool {
     SW_IDS.contains(&sw_id)
 }
 
-/// The software id after `sw_id` in [`SW_IDS`], wrapping round.
 pub fn next_sw_id(sw_id: u8) -> u8 {
     if sw_id >= *SW_IDS.end() || sw_id < *SW_IDS.start() {
         *SW_IDS.start()
@@ -40,11 +15,11 @@ pub fn next_sw_id(sw_id: u8) -> u8 {
         sw_id + 1
     }
 }
-/// Short HID++ report id.
+
 pub const SHORT: u8 = 0x10;
-/// Long HID++ report id.
+
 pub const LONG: u8 = 0x11;
-/// Sub-IDs at or above this value are reserved for register accesses or errors.
+
 pub(crate) const FIRST_REGISTER_SUB_ID: u8 = 0x80;
 
 const SHORT_LEN: usize = 7;
@@ -53,8 +28,6 @@ const HEADER_LEN: usize = 4;
 const HIDPP10_ERROR: u8 = 0x8F;
 const HIDPP20_ERROR: u8 = 0xFF;
 
-/// Builds a HID++ frame: 7 bytes for [`SHORT`], 20 for [`LONG`], with
-/// `params` zero-padded or truncated to fit.
 pub fn request(
     report_id: u8,
     index: u8,
@@ -79,12 +52,10 @@ pub fn request(
     frame
 }
 
-/// Builds a HID++ 2.0 feature request (`function` is 0..=15) with software id [`SW_ID`].
 pub fn fap(report_id: u8, index: u8, feature_index: u8, function: u8, params: &[u8]) -> Vec<u8> {
     fap_as(report_id, index, feature_index, function, SW_ID, params)
 }
 
-/// [`fap`] with software id `sw_id`.
 pub fn fap_as(
     report_id: u8,
     index: u8,
@@ -102,26 +73,21 @@ pub fn fap_as(
     )
 }
 
-/// How a received frame relates to a request we sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reply<'a> {
-    /// The answer; borrows the frame from byte 4 on.
     Ok(&'a [u8]),
-    /// HID++ 2.0 error code.
+
     Err20(u8),
-    /// HID++ 1.0 error code.
+
     Err10(u8),
-    /// Not an answer to this request.
+
     NotMine,
 }
 
-/// Which wire address may answer this request.
 #[derive(Clone, Copy)]
 pub enum ReplyAddress {
-    /// Receivers and their slots must answer with the requested address.
     Exact(u8),
-    /// A direct device requested at 0xFF may answer as 0xFF or 0x00.
-    // Source: Solaar lib/logitech_receiver/base.py request()/ping()
+
     Direct,
 }
 
@@ -137,13 +103,10 @@ impl ReplyAddress {
     }
 }
 
-/// Classifies `frame` against a [`fap`] request with the same arguments.
 pub fn match_fap(frame: &[u8], from: ReplyAddress, feature_index: u8, function: u8) -> Reply<'_> {
     match_fap_as(frame, from, feature_index, function, SW_ID)
 }
 
-/// Classifies `frame` against a [`fap_as`] request with the same arguments: a reply
-/// carrying another software id is not this request's.
 pub fn match_fap_as(
     frame: &[u8],
     from: ReplyAddress,
@@ -160,7 +123,7 @@ pub fn match_fap_as(
         [_, _, HIDPP20_ERROR, f, fs, code, ..] if f == feature_index && fs == fn_sw => {
             Reply::Err20(code)
         }
-        // HID++ 1.0 devices answer a 2.0 request (e.g. the protocol ping) this way.
+
         [_, _, HIDPP10_ERROR, f, fs, code, ..] if f == feature_index && fs == fn_sw => {
             Reply::Err10(code)
         }
@@ -168,9 +131,6 @@ pub fn match_fap_as(
     }
 }
 
-/// The device index and software id of `frame` when it is a HID++ 2.0 feature report:
-/// a reply, an error to a feature request or a notification (software id 0). `None` for
-/// register traffic and other reports.
 pub fn feature_sw_id(frame: &[u8]) -> Option<(u8, u8)> {
     match *frame {
         [SHORT | LONG, index, HIDPP20_ERROR, _, fn_sw, ..] => Some((index, fn_sw & 0x0F)),
@@ -186,7 +146,6 @@ pub fn feature_sw_id(frame: &[u8]) -> Option<(u8, u8)> {
     }
 }
 
-/// Classifies `frame` against a HID++ 1.0 register request.
 pub fn match_register(frame: &[u8], from: ReplyAddress, sub_id: u8, address: u8) -> Reply<'_> {
     if !from.matches(frame) {
         return Reply::NotMine;
@@ -308,7 +267,6 @@ mod tests {
 
     #[test]
     fn match_register_non_hidpp_report_is_not_mine() {
-        // A DJ report (id 0x20) whose bytes happen to line up.
         let dj = [0x20, 0xFF, 0x81, 0x00, 0x00, 0x01, 0x00];
         assert_eq!(match_register(&dj, Exact(0xFF), 0x81, 0x00), Reply::NotMine);
     }
@@ -353,7 +311,7 @@ mod tests {
         assert_eq!(feature_sw_id(&err10), Some((0x02, 0x0E)));
         let notification = long(&[0x11, 0xFF, 0x06, 0x00, 0x0E, 0xB2, 0x01]);
         assert_eq!(feature_sw_id(&notification), Some((0xFF, 0x00)));
-        // Register traffic and its errors carry no software id.
+
         assert_eq!(
             feature_sw_id(&[0x10, 0xFF, 0x81, 0x00, 0x00, 0x01, 0x00]),
             None
@@ -367,7 +325,6 @@ mod tests {
 
     #[test]
     fn match_fap_accepts_direct_device_alias() {
-        // A direct (e.g. Bluetooth) device addressed as 0xFF may answer as 0x00.
         let ok = long(&[0x11, 0x00, 0x05, 0x1B, 0x2A]);
         assert_eq!(match_fap(&ok, Direct, 0x05, 1), Reply::Ok(&ok[4..]));
         let err20 = long(&[0x11, 0x00, 0xFF, 0x05, 0x1B, 0x05]);

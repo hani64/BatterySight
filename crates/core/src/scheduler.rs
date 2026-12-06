@@ -1,9 +1,3 @@
-//! Decides when anything may be sent to a device.
-//!
-//! The hub hands an engine a [`Grant`] for the event that justifies a query
-//! and spends it only after checking the report. Time only moves through the
-//! `now` arguments; nothing here runs on a timer or produces grants by itself.
-
 use std::collections::HashMap;
 use std::collections::hash_map::{Entry, OccupiedEntry};
 
@@ -11,51 +5,39 @@ use crate::hid::GroupId;
 use crate::model::DeviceKey;
 use crate::time::Ms;
 
-/// Event that justifies asking a device. Opening the menu is deliberately not
-/// a trigger: it shows last known values and never queries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Trigger {
-    /// Device appeared (app start counts as arrival).
     Arrival,
-    /// A group's discovery registered nothing and is tried again: at most
-    /// [`REDISCOVERIES`] times after each arrival grant.
+
     Rediscovery,
-    /// Connect notification from the receiver/link.
+
     Connected,
-    /// System resume.
+
     Resume,
-    /// Explicit "Refresh now" command.
+
     RefreshNow,
-    /// Audio on the physical device or an opted-in charging check. Cannot wake an
-    /// asleep device: audio can still play to a dongle whose headset is off.
+
     Activity,
-    /// Fresh activity reported by the device itself.
+
     Awake,
 }
 
-/// How many [`Trigger::Rediscovery`] grants a key gets after each arrival grant.
 pub const REDISCOVERIES: u8 = 3;
 
-/// Gap between interval grants without a user setting: 10 minutes, or the
-/// device's `min_query_gap_ms` when that is longer.
 pub const DEFAULT_INTERVAL_MS: Ms = 600_000;
 
-/// What an engine declares about a registered device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capabilities {
-    /// The device reports battery changes on its own and doesn't need interval reads.
     pub pushes_battery: bool,
-    /// A query wakes the device: only observed activity may justify one.
+
     pub query_wakes: bool,
-    /// Audible activity on this device's physical container permits a read.
+
     pub audio: bool,
-    /// A fresh input report from this device permits a read.
+
     pub awake_signal: bool,
-    /// Being online and charging permits a timed read, even without activity.
+
     pub charging: bool,
-    /// Minimum time since the last grant or noted read before any interval grant.
-    /// A user gap or [`DEFAULT_INTERVAL_MS`] may lengthen it; the first grant
-    /// after a wake uses this minimum alone. Zero disables all interval grants.
+
     pub min_query_gap_ms: Ms,
 }
 
@@ -69,7 +51,6 @@ enum ActivitySource {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct GrantId(pub u32);
 
-/// Permission to send at most `max_requests` reports to `subject` until `expires_ms`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Grant {
     pub id: GrantId,
@@ -79,8 +60,6 @@ pub struct Grant {
     pub max_requests: u16,
 }
 
-/// Size and lifetime of grants. Discovery (`Arrival`, `Connected`) may need to
-/// enumerate features, so its budget is a cap, not a target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Policy {
     pub discovery_budget: u16,
@@ -100,18 +79,15 @@ impl Default for Policy {
     }
 }
 
-/// Per-device history the rules depend on.
 #[derive(Debug)]
 struct DeviceSlot {
     caps: Capabilities,
     last_grant_ms: Option<Ms>,
     arrival_used: bool,
-    /// Rediscovery grants since the last arrival grant.
+
     rediscoveries: u8,
     asleep: bool,
-    /// The device just registered or woke, and no grant other than a `Connected` one has
-    /// been issued since: the next interval grant waits only the engine minimum,
-    /// not the user gap.
+
     woke: bool,
 }
 
@@ -143,7 +119,6 @@ impl DeviceSlot {
     }
 }
 
-/// What is left of an issued grant.
 #[derive(Debug)]
 struct OpenGrant {
     subject: DeviceKey,
@@ -152,7 +127,6 @@ struct OpenGrant {
     remaining: u16,
 }
 
-/// A live grant held while the hub checks a request. Dropping it costs nothing.
 pub(crate) struct PendingSend<'a>(OccupiedEntry<'a, GrantId, OpenGrant>);
 
 impl PendingSend<'_> {
@@ -178,9 +152,9 @@ pub struct Scheduler {
     policy: Policy,
     devices: HashMap<DeviceKey, DeviceSlot>,
     grants: HashMap<GrantId, OpenGrant>,
-    /// Id of the next grant; ids are never reused.
+
     next_id: u32,
-    /// User gaps between interval grants, by device key; kept across registrations.
+
     user_gaps: HashMap<DeviceKey, Ms>,
 }
 
@@ -195,9 +169,6 @@ impl Scheduler {
         }
     }
 
-    /// Starts tracking `key`; a first registration counts as a wake. Registering a known
-    /// key only updates its capabilities; its history (arrival used, last grant, asleep,
-    /// wake) is kept.
     pub fn register(&mut self, key: DeviceKey, caps: Capabilities) {
         self.devices
             .entry(key)
@@ -212,41 +183,31 @@ impl Scheduler {
             });
     }
 
-    /// Restores the current registrant's capabilities without changing the read history.
     pub(crate) fn set_capabilities(&mut self, key: &DeviceKey, caps: Capabilities) {
         if let Some(slot) = self.devices.get_mut(key) {
             slot.caps = caps;
         }
     }
 
-    /// Lets `key` have another arrival grant, and with it [`REDISCOVERIES`] more
-    /// rediscovery grants: for a group that registered no device, a resume or refresh
-    /// starts over as an arrival.
     pub fn rearm_arrival(&mut self, key: &DeviceKey) {
         if let Some(slot) = self.devices.get_mut(key) {
             slot.arrival_used = false;
         }
     }
 
-    /// Forgets `key` and revokes its open grants.
     pub fn unregister(&mut self, key: &DeviceKey) {
         self.devices.remove(key);
         self.revoke_grants(key);
     }
 
-    /// Discards an owner's open grants without resetting the device's read history.
     pub(crate) fn revoke_grants(&mut self, key: &DeviceKey) {
         self.grants.retain(|_, grant| grant.subject != *key);
     }
 
-    /// Replaces every user gap between interval grants (key → ms). A gap below the
-    /// device's `min_query_gap_ms` counts as the minimum; a key without one uses
-    /// [`DEFAULT_INTERVAL_MS`], or the minimum if that is longer.
     pub fn set_user_gaps(&mut self, gaps: HashMap<DeviceKey, Ms>) {
         self.user_gaps = gaps;
     }
 
-    /// Grants `owner` permission to query `key` for `trigger`, if eligible.
     pub fn request(
         &mut self,
         key: &DeviceKey,
@@ -257,8 +218,6 @@ impl Scheduler {
         self.request_with_source(key, owner, trigger, ActivitySource::Audio, now, None)
     }
 
-    /// A bounded feature transaction needs more operations than a simple read.
-    /// It still uses the trigger's ordinary eligibility, history and grant lifetime.
     pub(crate) fn request_feature_transaction(
         &mut self,
         key: &DeviceKey,
@@ -277,8 +236,6 @@ impl Scheduler {
         )
     }
 
-    /// Charging retains the existing Activity grant for the engine, but does not
-    /// borrow the audio eligibility that normally backs that trigger.
     pub(crate) fn request_charging(
         &mut self,
         key: &DeviceKey,
@@ -326,14 +283,11 @@ impl Scheduler {
         }
 
         slot.last_grant_ms = Some(now);
-        // Any grant reads the device, so its latest reading is no longer the first reading
-        // after the wake, unless the grant is the link-up itself: its read is that first
-        // reading. Keeping `woke` there costs one earlier read, for consistency with a wake push.
+
         if trigger != Trigger::Connected {
             slot.woke = false;
         }
-        // A link-up can clear asleep itself; an Awake grant requires the hub to
-        // have already validated the signal and marked the device awake.
+
         match trigger {
             Trigger::Arrival => {
                 slot.arrival_used = true;
@@ -360,7 +314,6 @@ impl Scheduler {
         let id = GrantId(self.next_id);
         self.next_id += 1;
 
-        // Lazily drop grants that can no longer admit anything.
         self.grants.retain(|_, grant| now <= grant.expires_ms);
         self.grants.insert(
             id,
@@ -380,7 +333,6 @@ impl Scheduler {
         })
     }
 
-    /// Borrows a live, unspent grant issued to this group, without spending it.
     pub(crate) fn pending_send(
         &mut self,
         grant: GrantId,
@@ -401,14 +353,12 @@ impl Scheduler {
         Some(PendingSend(entry))
     }
 
-    /// Device answered "asleep/unlinked" or stayed silent: stop asking it.
     pub fn mark_asleep(&mut self, key: &DeviceKey) {
         if let Some(slot) = self.devices.get_mut(key) {
             slot.asleep = true;
         }
     }
 
-    /// A push or other sign of life arrived; an asleep device counts as woken.
     pub fn mark_awake(&mut self, key: &DeviceKey) {
         if let Some(slot) = self.devices.get_mut(key) {
             slot.woke |= slot.asleep;
@@ -420,8 +370,6 @@ impl Scheduler {
         self.devices.get(key).is_some_and(|slot| slot.asleep)
     }
 
-    /// When audio can next justify a [`Trigger::Activity`] grant. There is no
-    /// deadline for a device that disallows audio, pushes, is asleep or has no gap.
     pub fn activity_ready_at(&self, key: &DeviceKey) -> Option<Ms> {
         self.interval_ready_at(key, ActivitySource::Audio)
     }
@@ -436,9 +384,6 @@ impl Scheduler {
             .interval_ready_at(source, || self.user_gaps.get(key).copied())
     }
 
-    /// `key` was read without a grant of its own (its discovery's first battery read, or a
-    /// reading it pushed): the interval counts from `now`, unless a later grant
-    /// already restarted it.
     pub fn note_read(&mut self, key: &DeviceKey, now: Ms) {
         if let Some(slot) = self.devices.get_mut(key) {
             slot.last_grant_ms = Some(slot.last_grant_ms.map_or(now, |last| last.max(now)));
@@ -489,7 +434,6 @@ mod tests {
         assert!(s.request(&key(), OWNER, Trigger::Arrival, 0).is_some());
         assert_eq!(s.request(&key(), OWNER, Trigger::Arrival, 10), None);
 
-        // Registering again without unregistering keeps the history.
         s.register(key(), caps(false, false, 0));
         assert_eq!(s.request(&key(), OWNER, Trigger::Arrival, 20), None);
 
@@ -511,7 +455,6 @@ mod tests {
         }
         assert_eq!(s.request(&key(), OWNER, Trigger::Rediscovery, 4), None);
 
-        // A resume or refresh rearms the arrival, whose grant restarts the count.
         s.rearm_arrival(&key());
         assert_eq!(s.request(&key(), OWNER, Trigger::Rediscovery, 5), None);
         assert!(s.request(&key(), OWNER, Trigger::Arrival, 6).is_some());
@@ -521,7 +464,6 @@ mod tests {
 
     #[test]
     fn pushing_device_ignores_activity() {
-        // A gap of its own, so only the pushing rule refuses.
         let mut s = scheduler_with(caps(true, false, 300_000));
         for t in [0, 1, 300_000, 86_400_000, Ms::MAX] {
             assert_eq!(
@@ -530,7 +472,7 @@ mod tests {
                 "t = {t}"
             );
         }
-        // Only activity is pointless for a pushing device; arrival still reads once.
+
         assert!(s.request(&key(), OWNER, Trigger::Arrival, 0).is_some());
     }
 
@@ -569,14 +511,14 @@ mod tests {
     #[test]
     fn poll_only_activity_respects_the_default_gap() {
         let mut s = scheduler_with(caps(false, false, 300_000));
-        // The arrival grant ends the registration's wake: the default gap applies.
+
         assert!(s.request(&key(), OWNER, Trigger::Arrival, 0).is_some());
         assert_eq!(s.request(&key(), OWNER, Trigger::Activity, 599_999), None);
         let grant = s
             .request(&key(), OWNER, Trigger::Activity, 600_000)
             .unwrap();
         assert_eq!(grant.trigger, Trigger::Activity);
-        // The gap restarts from the latest grant.
+
         assert_eq!(s.request(&key(), OWNER, Trigger::Activity, 1_199_999), None);
         assert!(
             s.request(&key(), OWNER, Trigger::Activity, 1_200_000)
@@ -626,7 +568,7 @@ mod tests {
     #[test]
     fn activity_respects_gap() {
         let mut s = scheduler_with(caps(false, false, 300_000));
-        // The first grant after registration; the default gap follows it.
+
         assert!(s.request(&key(), OWNER, Trigger::Activity, 0).is_some());
         assert_eq!(s.request(&key(), OWNER, Trigger::Activity, 599_999), None);
         assert!(
@@ -683,22 +625,20 @@ mod tests {
     #[test]
     fn a_read_outside_a_grant_restarts_the_activity_gap() {
         let mut s = scheduler_with(caps(false, false, 300_000));
-        // Registered (a wake) and read: the minimum.
+
         s.note_read(&key(), 1_000);
         assert_eq!(s.request(&key(), OWNER, Trigger::Activity, 300_999), None);
         assert!(
             s.request(&key(), OWNER, Trigger::Activity, 301_000)
                 .is_some()
         );
-        // An older read does not move the clock back.
+
         s.note_read(&key(), 5);
         assert_eq!(s.activity_ready_at(&key()), Some(901_000));
     }
 
     #[test]
     fn device_without_a_gap_gets_no_activity_grant() {
-        // The gap is the only limit on audio-driven reads: an engine that declares a
-        // non-pushing device without one gets none.
         let mut s = scheduler_with(caps(false, false, 0));
         assert_eq!(s.activity_ready_at(&key()), None);
         for t in [0, 1, 300_000] {
@@ -732,8 +672,7 @@ mod tests {
                 read_ms: 3_000,
             }
         );
-        // A 1 ms gap (minimum and user gap) lets the activity request one millisecond after
-        // the others.
+
         let mut s = scheduler_with(Capabilities {
             awake_signal: true,
             ..caps(false, false, 1)
@@ -803,19 +742,16 @@ mod tests {
             assert_eq!(s.request(&key(), OWNER, trigger, 0), None, "{trigger:?}");
         }
         assert!(!s.is_asleep(&key()));
-        // Grants issued before the device went away no longer admit sends.
+
         assert!(s.pending_send(open.id, OWNER, 0).is_none());
     }
 
-    /// Engine minimum of the polled device in the user-gap tests.
     const MIN: Ms = 300_000;
 
     fn gaps(gap: Option<Ms>) -> HashMap<DeviceKey, Ms> {
         gap.into_iter().map(|g| (key(), g)).collect()
     }
 
-    /// A polled device just registered (a wake), read at 0 and granted its post-wake
-    /// activity read at the minimum.
     fn polled_after_wake_grant() -> Scheduler {
         let mut s = scheduler_with(caps(false, false, MIN));
         s.note_read(&key(), 0);
@@ -849,7 +785,7 @@ mod tests {
         s.set_user_gaps(gaps(Some(1_800_000)));
         s.mark_asleep(&key());
         s.mark_awake(&key());
-        // The wake push.
+
         s.note_read(&key(), 1_000_000);
         assert_eq!(s.activity_ready_at(&key()), Some(1_300_000));
         assert!(
@@ -873,7 +809,7 @@ mod tests {
         let mut s = scheduler_with(caps(false, false, MIN));
         s.set_user_gaps(gaps(Some(1_800_000)));
         s.unregister(&key());
-        // A fresh registration counts as a wake.
+
         s.register(key(), caps(false, false, MIN));
         s.note_read(&key(), 0);
         assert_eq!(s.activity_ready_at(&key()), Some(MIN));
@@ -883,14 +819,12 @@ mod tests {
 
     #[test]
     fn re_registering_a_known_key_keeps_its_wake() {
-        // Registered again before its post-wake grant: still the minimum.
         let mut s = scheduler_with(caps(false, false, MIN));
         s.set_user_gaps(gaps(Some(1_800_000)));
         s.note_read(&key(), 0);
         s.register(key(), caps(false, false, MIN));
         assert_eq!(s.activity_ready_at(&key()), Some(MIN));
 
-        // Registered again after it: the user gap, a known key is no wake.
         let mut s = polled_after_wake_grant();
         s.set_user_gaps(gaps(Some(1_800_000)));
         s.register(key(), caps(false, false, MIN));
@@ -905,7 +839,7 @@ mod tests {
         assert_eq!(s.activity_ready_at(&key()), Some(2_100_000));
         s.set_user_gaps(gaps(Some(1_200_000)));
         assert_eq!(s.activity_ready_at(&key()), Some(1_500_000));
-        // None stored: the default.
+
         s.set_user_gaps(gaps(None));
         assert_eq!(s.activity_ready_at(&key()), Some(900_000));
     }
@@ -922,11 +856,10 @@ mod tests {
         assert_eq!(DEFAULT_INTERVAL_MS, 600_000);
         let mut s = polled_after_wake_grant();
         assert_eq!(s.activity_ready_at(&key()), Some(900_000));
-        // A stored gap, even the minimum, replaces the default.
+
         s.set_user_gaps(gaps(Some(MIN)));
         assert_eq!(s.activity_ready_at(&key()), Some(600_000));
 
-        // A minimum above the default stays the gap.
         let mut s = scheduler_with(caps(false, false, 900_000));
         s.note_read(&key(), 0);
         assert!(
@@ -949,9 +882,6 @@ mod tests {
 
     #[test]
     fn connected_wake_keeps_the_minimum_for_the_next_activity() {
-        // A link-up flips the device awake through the grant itself, or through
-        // `mark_awake` just before it (as the hub does); either way the grant's read is
-        // the wake reading.
         for awake_first in [false, true] {
             let mut s = polled_after_wake_grant();
             s.set_user_gaps(gaps(Some(1_800_000)));

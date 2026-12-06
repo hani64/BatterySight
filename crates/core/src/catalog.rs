@@ -1,5 +1,3 @@
-//! Device catalog: which devices are supported, by which engine, and how well verified.
-
 use std::fmt;
 
 use serde::Deserialize;
@@ -17,7 +15,6 @@ pub enum EngineKind {
     Sonix,
 }
 
-/// The input status format and any known wired PID for a Rapoo VT model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RapooConfig {
@@ -34,7 +31,6 @@ pub enum RapooReport {
     LegacyWithUnknownLevel,
 }
 
-/// The status layout, battery scale and report ID of a SteelSeries USB PID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SteelseriesReport {
@@ -47,7 +43,6 @@ pub enum SteelseriesReport {
     Station01Percent,
 }
 
-/// The exact control report format used by a HyperX dongle or base station.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum HyperxReport {
@@ -56,21 +51,16 @@ pub enum HyperxReport {
     Universal,
 }
 
-/// Per-device deviations from engine defaults.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Quirks {
-    /// Named millivolt-to-percent curve for devices that only report voltage.
     pub voltage_curve: Option<String>,
-    /// An active battery query wakes the device, so it is only queried on user activity.
+
     pub query_wakes: bool,
-    /// The device reports its battery only when it powers on or off, never while in use,
-    /// so it is read on observed activity (audio playing to it), never more often than every
-    /// 5 minutes.
+
     pub no_in_use_push: bool,
 }
 
-/// Engine support for every device of a vendor that has no specific entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Family {
     pub engine: EngineKind,
@@ -79,7 +69,6 @@ pub struct Family {
     pub source: String,
 }
 
-/// All specified fields must match the same HID top-level collection.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CollectionSelector {
@@ -89,7 +78,7 @@ pub struct CollectionSelector {
     pub input_len: Option<u16>,
     pub output_len: Option<u16>,
     pub feature_len: Option<u16>,
-    /// An ASCII case-insensitive substring of the OS-cached product name.
+
     pub product: Option<String>,
 }
 
@@ -124,10 +113,9 @@ impl CollectionSelector {
 pub struct DeviceEntry {
     pub name: String,
     pub vid: u16,
-    /// USB product ids: the device itself, or the dongle that is the device (a headset's).
+
     pub pids: Vec<u16>,
-    /// Wireless product ids of a device behind a receiver, as the receiver reports them; a
-    /// receiver's USB PID says nothing about the devices paired to it.
+
     pub wpids: Vec<u16>,
     pub kind: DeviceKind,
     pub engine: EngineKind,
@@ -149,13 +137,12 @@ pub struct Catalog {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CatalogError {
-    /// Malformed TOML or a field of the wrong shape.
     Toml(String),
-    /// A `status` that is not allowed in a catalog file.
+
     BadStatus(String),
-    /// A family or device without a `source`; holds the device name or family identity.
+
     EmptySource(String),
-    /// A device with neither `pids` nor `wpids`; holds the device name.
+
     NoIds(String),
 }
 
@@ -212,7 +199,6 @@ struct RawDevice {
     quirks: Quirks,
 }
 
-/// Maps a catalog status string. `generic` is rejected: it only describes devices with no entry.
 fn parse_status(s: String) -> Result<Verification, CatalogError> {
     match s.as_str() {
         "hardware-tested" => Ok(Verification::HardwareTested),
@@ -222,7 +208,6 @@ fn parse_status(s: String) -> Result<Verification, CatalogError> {
     }
 }
 
-/// Every built-in catalog file; adding a vendor file is one line here.
 const BUILTIN_FILES: &[&str] = &[
     include_str!("../catalog/logitech.toml"),
     include_str!("../catalog/rapoo.toml"),
@@ -289,10 +274,6 @@ impl Catalog {
         Ok(Catalog { families, devices })
     }
 
-    /// The catalog shipped with the app: every file in `catalog/`, concatenated and parsed.
-    ///
-    /// A parse error panics in debug builds; release builds fall back to an empty catalog so
-    /// bad data can never crash the app (the builtin-catalog test catches it in CI first).
     pub fn builtin() -> Catalog {
         match Catalog::parse(&BUILTIN_FILES.join("\n")) {
             Ok(cat) => cat,
@@ -312,7 +293,6 @@ impl Catalog {
         &self.devices
     }
 
-    /// Candidates in the direct USB ID namespace, before collection matching.
     pub(crate) fn direct_entries(
         &self,
         vid: u16,
@@ -329,7 +309,6 @@ impl Catalog {
         self.direct_entries(vid, pid).next().map(|(_, entry)| entry)
     }
 
-    /// The first entry listing wireless product id `wpid` for vendor `vid`.
     pub fn device_by_wpid(&self, vid: u16, wpid: u16) -> Option<&DeviceEntry> {
         self.devices
             .iter()
@@ -586,7 +565,7 @@ source = "test"
         assert_eq!(dev.kind, DeviceKind::Mouse);
         assert!(dev.pids.is_empty());
         assert_eq!(dev.wpids, vec![0x4093]);
-        // USB and wireless PIDs are separate name spaces.
+
         assert_eq!(cat.device(0x046D, 0x4093), None);
         assert_eq!(cat.device_by_wpid(0x046D, 0x0ABA), None);
         assert_eq!(cat.device_by_wpid(0x1532, 0x4093), None);
@@ -599,7 +578,7 @@ source = "test"
             cat.family(0x046D, EngineKind::Hidpp).unwrap().status,
             Verification::SourceVerified
         );
-        // The owner's headset (0ABA) is hardware-tested; the other PRO X Wireless dongle is not.
+
         let tested = cat.device(0x046D, 0x0ABA).unwrap();
         let other = cat.device(0x046D, 0x0AAA).unwrap();
         assert!(!std::ptr::eq(tested, other));
@@ -612,16 +591,16 @@ source = "test"
                 dev.quirks.voltage_curve.as_deref(),
                 Some("pro-x-wireless-ghub")
             );
-            // Reports its battery only at power on and off: read on audio activity.
+
             assert!(dev.quirks.no_in_use_push);
         }
-        // The owner's mouse behind its LIGHTSPEED receiver, by wireless PID only.
+
         let mouse = cat.device_by_wpid(0x046D, 0x4093).unwrap();
         assert_eq!(mouse.name, "PRO X Superlight");
         assert_eq!(mouse.kind, DeviceKind::Mouse);
         assert_eq!(mouse.status, Verification::HardwareTested);
         assert!(!mouse.quirks.no_in_use_push);
-        // The same mouse on its cable: same name, cable path untested.
+
         let cabled = cat.device(0x046D, 0xC094).unwrap();
         assert_eq!(cabled.name, "PRO X Superlight");
         assert_eq!(cabled.kind, DeviceKind::Mouse);

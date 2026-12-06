@@ -1,11 +1,3 @@
-//! Local contributor diagnostics: `--dump` and `--capture`.
-//!
-//! Both only read. `--dump` prints cached HID and Bluetooth metadata, never a device path,
-//! serial number, container id or report. `--capture` opens the requested device's
-//! vendor-defined collections shared and read-only and prints the input reports they
-//! deliver; it never writes, never asks for a feature report and never opens a keyboard,
-//! mouse, gamepad or other system collection. Reports are written exactly as read.
-
 use std::fmt::{self, Write as _};
 use std::io::{self, Write};
 
@@ -17,15 +9,12 @@ use crate::hid_io;
 use crate::reactor::{self, OsEvent, Reactor};
 use crate::system::bluetooth::{self, Metadata};
 
-/// First line of every capture; bump it when the line format changes.
 pub const CAPTURE_FORMAT: &str = "batterysight-capture-v1";
-/// First line of every dump.
+
 const DUMP_FORMAT: &str = "batterysight-dump-v1";
 
-/// Longest capture, in minutes.
 pub const MAX_MINUTES: u8 = 60;
 
-/// `VVVV:PPPP`: exactly four hex digits each, as `--dump` prints them.
 pub fn parse_vid_pid(text: &str) -> Option<(u16, u16)> {
     let (vid, pid) = text.split_once(':')?;
     Some((hex4(vid)?, hex4(pid)?))
@@ -38,7 +27,6 @@ fn hex4(text: &str) -> Option<u16> {
     u16::from_str_radix(text, 16).ok()
 }
 
-/// Whole minutes from 1 to [`MAX_MINUTES`], decimal digits only.
 pub fn parse_minutes(text: &str) -> Option<u8> {
     if text.is_empty() || text.len() > 2 || !text.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
@@ -47,7 +35,6 @@ pub fn parse_minutes(text: &str) -> Option<u8> {
     (1..=MAX_MINUTES).contains(&minutes).then_some(minutes)
 }
 
-/// `--dump` could not read the system's metadata.
 #[derive(Debug)]
 pub enum DumpError {
     Hid,
@@ -72,8 +59,6 @@ impl fmt::Display for DumpError {
     }
 }
 
-/// Prints every HID collection and Bluetooth container from cached metadata. Opens
-/// collections only without access rights for their attributes; sends nothing.
 pub fn dump(out: &mut dyn Write) -> Result<(), DumpError> {
     dump_from(
         out,
@@ -83,7 +68,6 @@ pub fn dump(out: &mut dyn Write) -> Result<(), DumpError> {
     )
 }
 
-/// Writes the dump only once both sources were read, so a failure prints nothing.
 fn dump_from(
     out: &mut dyn Write,
     hid: Option<Vec<HidInterface>>,
@@ -95,8 +79,6 @@ fn dump_from(
     write_dump(out, &hid, name, &bluetooth).map_err(DumpError::Output)
 }
 
-/// The dump: a header, then one `hid` line per collection (sorted) and one `bluetooth` line
-/// per container. Paths, containers and nodes are never printed; `name` must not send.
 fn write_dump(
     out: &mut dyn Write,
     hid: &[HidInterface],
@@ -149,9 +131,6 @@ fn write_dump(
     out.flush()
 }
 
-/// Appends `text` in double quotes, escaping quotes, backslashes, control characters and
-/// bidirectional formatting characters as `\u{…}` so a name cannot rewrite the terminal
-/// or reorder the line.
 fn push_quoted(line: &mut String, text: &str) {
     line.push('"');
     for c in text.chars() {
@@ -176,7 +155,6 @@ fn push_quoted(line: &mut String, text: &str) {
     line.push('"');
 }
 
-/// Why `--capture` produced no complete capture.
 #[derive(Debug)]
 pub enum CaptureError {
     Enumerate,
@@ -194,7 +172,7 @@ pub enum CaptureError {
         pid: u16,
         error: windows::core::Error,
     },
-    /// Every opened collection stopped reading before the deadline.
+
     Lost {
         reports: usize,
     },
@@ -245,9 +223,6 @@ fn plural(reports: usize) -> &'static str {
     if reports == 1 { "report" } else { "reports" }
 }
 
-/// Captures `vid:pid`'s vendor-collection input reports for `minutes` to `out`, after the
-/// header; a start line also goes to `console`. Returns the number of reports. Nothing is
-/// printed to `out` when the device is absent or cannot be opened.
 pub fn capture(
     vid: u16,
     pid: u16,
@@ -261,26 +236,22 @@ pub fn capture(
     capture.run(u64::from(minutes) * 60_000, out)
 }
 
-/// One opened collection, known in the output only by its ephemeral label `c{label}`.
 struct Opened {
     id: CollectionId,
     label: usize,
     reading: bool,
 }
 
-/// The requested device's vendor collections, opened read-only.
 struct Capture {
     reactor: Reactor,
     vid: u16,
     pid: u16,
     opened: Vec<Opened>,
-    /// One header line per vendor collection, opened or not.
+
     collections: Vec<String>,
 }
 
 impl Capture {
-    /// Opens, shared and read-only, every vendor collection with input reports among
-    /// `interfaces` that is exactly `vid:pid`. Fails when none can be opened.
     fn open(vid: u16, pid: u16, interfaces: Vec<HidInterface>) -> Result<Capture, CaptureError> {
         let matching: Vec<HidInterface> = interfaces
             .into_iter()
@@ -355,7 +326,6 @@ impl Capture {
         })
     }
 
-    /// Writes the header to `out` and says what is captured on `console`.
     fn start(&self, minutes: u8, out: &mut dyn Write, console: &mut dyn Write) -> io::Result<()> {
         self.write_header(minutes, out)?;
         let _ = writeln!(
@@ -385,8 +355,6 @@ impl Capture {
         out.flush()
     }
 
-    /// Prints reports for `duration` ms, then the trailer. Fails when every collection
-    /// stopped reading first.
     fn run(&mut self, duration: Ms, out: &mut dyn Write) -> Result<usize, CaptureError> {
         let start = reactor::clock_ms();
         let deadline = start.saturating_add(duration);
@@ -438,7 +406,6 @@ impl Capture {
     }
 }
 
-/// The report as uppercase hex bytes separated by spaces.
 fn render(bytes: &[u8]) -> String {
     let mut line = String::with_capacity(bytes.len() * 3);
     for (i, byte) in bytes.iter().enumerate() {
@@ -462,7 +429,6 @@ mod tests {
         text.encode_utf16().chain([0]).collect()
     }
 
-    /// A synthetic interface with a path, container and node that must never be printed.
     fn interface(vid: u16, pid: u16, usage_page: u16, usage: u16) -> HidInterface {
         HidInterface {
             path: wide(
@@ -523,7 +489,7 @@ mod tests {
         for leak in ["hid#", "1a2b3c4d", "4d1e55b2", "abababab", "{"] {
             assert!(!lower.contains(leak), "{leak} in {out}");
         }
-        // Data lines carry no serial, path, container or payload fields.
+
         for line in lower.lines().filter(|line| !line.starts_with('#')) {
             for field in ["serial", "path", "container", "payload", "report"] {
                 assert!(!line.contains(field), "{field} in {line}");
@@ -641,19 +607,18 @@ mod tests {
 
     #[test]
     fn capture_reads_only_matching_vendor_collections_read_only_until_the_deadline() {
-        // An outbound pipe refuses a client that asks for write access.
         let (server, mut vendor) = Server::new(PIPE_ACCESS_OUTBOUND);
         vendor.collection.vid = 0x1234;
         vendor.collection.pid = 0x5678;
         let mut unmatched = Vec::new();
         let mut interfaces = vec![vendor];
         for (vid, pid, page, usage) in [
-            (0x1234, 0x5678, 0x0001, 0x0002), // mouse
-            (0x1234, 0x5678, 0x0001, 0x0006), // keyboard
-            (0x1234, 0x5678, 0x0001, 0x0005), // gamepad
-            (0x1234, 0x5678, 0x000C, 0x0001), // consumer control
-            (0x1234, 0x9999, 0xFF00, 0x0001), // other product
-            (0x4321, 0x5678, 0xFF00, 0x0001), // other vendor
+            (0x1234, 0x5678, 0x0001, 0x0002),
+            (0x1234, 0x5678, 0x0001, 0x0006),
+            (0x1234, 0x5678, 0x0001, 0x0005),
+            (0x1234, 0x5678, 0x000C, 0x0001),
+            (0x1234, 0x9999, 0xFF00, 0x0001),
+            (0x4321, 0x5678, 0xFF00, 0x0001),
         ] {
             let (server, mut other) = Server::new(PIPE_ACCESS_DUPLEX);
             other.collection.vid = vid;
@@ -674,8 +639,7 @@ mod tests {
         let console = text(console);
         assert_eq!(console, "batterysight: capturing 1234:5678 for 1 min.\n");
         server.send(&[0x10, 0x01, 0x42]);
-        // `run` times its deadline on `reactor::clock_ms` (tick count, ~15.6 ms steps), so
-        // measure on the same clock: `run` reads its start no earlier than `started`.
+
         let started = reactor::clock_ms();
         let reports = capture.run(300, &mut out).unwrap();
         let elapsed = reactor::clock_ms() - started;

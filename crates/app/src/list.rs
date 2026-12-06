@@ -1,5 +1,3 @@
-//! `batterysight --list`: prints the devices the runtime finds, one per line.
-
 use std::fmt::Write as _;
 use std::io::{self, Write as _};
 use std::sync::PoisonError;
@@ -14,22 +12,15 @@ use batterysight_core::model::{
 };
 use batterysight_win::{runtime, system};
 
-/// The list is printed once no change arrived for this long... Longer than the
-/// HID++ device timeout, so a device whose first answer comes late, or a direct
-/// device registered asleep only when its first read times out, still shows.
 const QUIET: Duration = Duration::from_millis(DEVICE_TIMEOUT_MS as u64 + 1_000);
-/// ...or once this much time has passed since the runtime started.
+
 const MAX_WAIT: Duration = Duration::from_secs(10);
-/// While a Nova base station is present, the list is not printed before this: the station
-/// is first asked once it has settled after it is found, and its reply is expected within
-/// the reply window; the last second covers opening the devices.
+
 const STATION_FIRST_READING: Duration = Duration::from_millis(STATION_SETTLE_MS + REPLY_MS + 1_000);
 
-/// Starts the runtime, waits for the readings to settle and prints one line per device.
-/// Returns the process exit code.
 pub fn run() -> i32 {
     let catalog = Catalog::builtin();
-    // From the device paths' text alone; nothing is opened.
+
     let station =
         system::present_products().is_some_and(|products| station_present(&catalog, products));
     let floor = if station {
@@ -69,15 +60,12 @@ pub fn run() -> i32 {
     0
 }
 
-/// Whether any of the present `products` (VID:PID) is a Nova base station.
 fn station_present(catalog: &Catalog, products: impl IntoIterator<Item = (u16, u16)>) -> bool {
     products
         .into_iter()
         .any(|(vid, pid)| is_station(catalog, vid, pid))
 }
 
-/// Whether `vid:pid` is a Nova base station, whose first reading comes only after its
-/// settle.
 fn is_station(catalog: &Catalog, vid: u16, pid: u16) -> bool {
     catalog.devices().iter().any(|entry| {
         entry.vid == vid
@@ -89,9 +77,6 @@ fn is_station(catalog: &Catalog, vid: u16, pid: u16) -> bool {
     })
 }
 
-/// Waits until no change arrived for [`QUIET`], but not before `floor`, and never past
-/// [`MAX_WAIT`]. `elapsed`: the time since the runtime started; `change(timeout)` waits up
-/// to `timeout` for a change and says whether one came.
 fn settle(
     floor: Duration,
     elapsed: impl Fn() -> Duration,
@@ -109,8 +94,6 @@ fn settle(
     }
 }
 
-/// One device as `{name}  [{via}]  {level}{charge}  ({key})  {status}`, with ` asleep`
-/// appended for a sleeping device.
 pub fn format_line(s: &DeviceState) -> String {
     let via = match s.via {
         Via::Receiver => "receiver",
@@ -351,15 +334,13 @@ mod tests {
         for pid in [0x12E0, 0x12E5, 0x225D, 0x2290, 0x2244, 0x2246, 0x2270] {
             assert!(is_station(&catalog, 0x1038, pid), "{pid:04X}");
         }
-        // A Nova dongle settles within the quiet period; other vendors' ids are no station.
+
         assert!(!is_station(&catalog, 0x1038, 0x2202));
         assert!(!is_station(&catalog, 0x1038, 0x230A));
         assert!(!is_station(&catalog, 0x046D, 0xC547));
         assert!(!is_station(&catalog, 0x046D, 0x12E0));
     }
 
-    /// Runs [`settle`] on a virtual clock where changes arrive at `at` (ms after the start).
-    /// Returns the changes it waited for and when it stopped.
     fn simulate(floor: Duration, at: &[u64]) -> (Vec<u64>, Duration) {
         let now = Cell::new(Duration::ZERO);
         let mut pending = at.iter().copied().peekable();
@@ -395,18 +376,16 @@ mod tests {
             simulate(Duration::ZERO, &[300, 1_200]),
             (vec![300, 1_200], Duration::from_millis(6_200))
         );
-        // Without a station the original boundary still applies: a first reading after
-        // 5 s quiet would be missed.
+
         assert_eq!(simulate(Duration::ZERO, &[5_400]), (vec![], QUIET));
     }
 
     #[test]
     fn station_first_reading_after_the_quiet_period_is_listed() {
-        // Settle 5 s, then its reply arrives; nothing changed before it.
         let (seen, stopped) = simulate(STATION_FIRST_READING, &[5_400]);
         assert_eq!(seen, [5_400]);
         assert_eq!(stopped, MAX_WAIT);
-        // A reply at the end of its 2 s attribution window is still waited for.
+
         let (seen, stopped) = simulate(STATION_FIRST_READING, &[1_000, 6_900]);
         assert_eq!(seen, [1_000, 6_900]);
         assert_eq!(stopped, MAX_WAIT);
@@ -415,12 +394,12 @@ mod tests {
     #[test]
     fn silent_station_and_busy_sources_stop_within_the_hard_cap() {
         assert!(STATION_FIRST_READING <= MAX_WAIT);
-        // A station whose headset never answers: its window, not longer.
+
         assert_eq!(
             simulate(STATION_FIRST_READING, &[]),
             (vec![], STATION_FIRST_READING)
         );
-        // Changes that never go quiet end at the hard cap, station or not.
+
         let busy: Vec<u64> = (1..=30).map(|s| s * 1_000).collect();
         for floor in [Duration::ZERO, STATION_FIRST_READING] {
             let (seen, stopped) = simulate(floor, &busy);

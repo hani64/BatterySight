@@ -1,11 +1,3 @@
-//! Xbox controllers on a USB cable or the Xbox Wireless Adapter, from local driver state:
-//! Windows.Gaming.Input presence and `TryGetBatteryReport`, with XInput as a fallback.
-//!
-//! Over Bluetooth both APIs report placeholders (WGI a fixed lowest bucket, XInput a
-//! disconnected battery), so Bluetooth pads are left to the cached Bluetooth property
-//! (`system::bluetooth`). Nothing here writes to a controller: no rumble, no `XInputSetState`,
-//! no GIP power or device-state messages, no adapter I/O and no GameInput.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use batterysight_core::hub::{HubInput, REMOVAL_GRACE_MS};
@@ -37,17 +29,15 @@ use crate::reactor::{OsEvent, Poster};
 use crate::system::{HidBus, PathVendor, hid_bus, path_vendor};
 
 pub(crate) const MICROSOFT: u16 = 0x045E;
-/// Local re-read while any controller is present; WGI has no battery event.
+
 const REREAD_MS: Ms = 60_000;
 const WGI_PREFIX: &str = "pad:wgi:";
 const XINPUT_PREFIX: &str = "pad:xinput:";
 
-/// Whether `key` is a row of this source.
 pub(crate) fn is_pad_key(key: &DeviceKey) -> bool {
     key.0.starts_with(WGI_PREFIX) || key.0.starts_with(XINPUT_PREFIX)
 }
 
-/// A `BatteryReport` as WGI returned it. For these pads the capacities are quantized.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Report {
     pub(crate) remaining: Option<i32>,
@@ -55,26 +45,23 @@ pub(crate) struct Report {
     pub(crate) status: BatteryStatus,
 }
 
-/// One WGI `RawGameController`, with an identifier local to this process.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Pad {
     pub(crate) id: u32,
     pub(crate) vid: u16,
     pub(crate) pid: u16,
-    /// Reached through the Xbox Wireless Adapter rather than a cable.
+
     pub(crate) wireless: bool,
-    /// WGI also exposes it as a `Gamepad` (a local cast); wheels and joysticks are not.
+
     pub(crate) gamepad: bool,
-    /// A hash of WGI's `NonRoamableId`, which this app sees unchanged for the same pad
-    /// across reconnects and restarts. The id itself is never kept.
+
     pub(crate) stable: Option<u64>,
     pub(crate) name: String,
-    /// Read only for identified pads.
+
     pub(crate) report: Option<Report>,
 }
 
 impl Pad {
-    /// `pad:wgi:<16 hex>` from the stable id, else the per-session `pad:wgi:<counter>`.
     pub(crate) fn key(&self) -> DeviceKey {
         DeviceKey(match self.stable {
             Some(stable) => format!("{WGI_PREFIX}{stable:016x}"),
@@ -87,8 +74,6 @@ impl Pad {
     }
 }
 
-/// A fixed 64-bit FNV-1a hash of a non-empty `NonRoamableId`, so that keys stay the same
-/// across app versions and the opaque id never appears in a key, history or trace.
 pub(crate) fn stable_id(non_roamable: &str) -> Option<u64> {
     let id = non_roamable.trim();
     (!id.is_empty()).then(|| {
@@ -98,7 +83,6 @@ pub(crate) fn stable_id(non_roamable: &str) -> Option<u64> {
     })
 }
 
-/// An active XInput slot's gamepad battery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Slot {
     pub(crate) battery_type: BATTERY_TYPE,
@@ -106,7 +90,6 @@ pub(crate) struct Slot {
 }
 
 impl Slot {
-    /// Only battery types carry a level; wired, unknown and disconnected do not.
     pub(crate) fn bucket(self) -> Option<CoarseLevel> {
         if !matches!(self.battery_type, BATTERY_TYPE_ALKALINE | BATTERY_TYPE_NIMH) {
             return None;
@@ -120,31 +103,24 @@ impl Slot {
         }
     }
 
-    /// Bluetooth pads report a disconnected battery through XInput.
     fn usable(self) -> bool {
         self.battery_type != BATTERY_TYPE_DISCONNECTED
     }
 }
 
-/// What the HID interface paths say about pad transports.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct HidProducts {
-    /// VID/PID of present HID collections that are not on a USB HID path (Bluetooth and
-    /// other buses). A WGI pad sharing one is not identified.
     pub(crate) non_usb: BTreeSet<(u16, u16)>,
-    /// A Bluetooth path, or one whose hardware segment mentions Microsoft's VID, could not
-    /// be parsed: no Microsoft pad is identified.
+
     pub(crate) microsoft_unknown: bool,
 }
 
-/// One successful look at the controllers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Poll {
     pub(crate) pads: Vec<Pad>,
     pub(crate) hid: HidProducts,
 }
 
-/// The documented 100/70/40/10 % quantization; anything else is not trusted.
 pub(crate) fn bucket(report: &Report) -> Option<CoarseLevel> {
     if report.status == BatteryStatus::NotPresent {
         return None;
@@ -173,25 +149,16 @@ fn charge(report: &Report) -> Option<Charge> {
     }
 }
 
-/// A Microsoft gamepad whose product never appears on a non-USB HID path. Bluetooth pads
-/// are HID devices, so this rules them out; one product on several transports rules out all.
 fn identified(pad: &Pad, hid: &HidProducts) -> bool {
     pad.vid == MICROSOFT && !hid.microsoft_unknown && counted(pad, hid)
 }
 
-/// A gamepad of any vendor that can hold an XInput slot other than a Bluetooth one.
 fn counted(pad: &Pad, hid: &HidProducts) -> bool {
     pad.gamepad && !hid.non_usb.contains(&(pad.vid, pad.pid))
 }
 
-/// Microsoft's Bluetooth SIG company identifier, used with VID source `0001`/`01`.
 const MICROSOFT_SIG: u16 = 0x0006;
 
-/// What the Configuration Manager list text says; nothing is opened. Instance segments
-/// are never inspected. No Microsoft pad is identified while a present path carries
-/// Microsoft's SIG company ID, or cannot be parsed and either mentions Microsoft's VID in
-/// its hardware segment or, per `game_class`, is a game controller by its cached IDs or
-/// cannot be checked.
 pub(crate) fn non_usb_products(list: &[u16], game_class: impl Fn(&[u16]) -> bool) -> HidProducts {
     let mut products = HidProducts::default();
     for path in list
@@ -216,28 +183,20 @@ pub(crate) fn non_usb_products(list: &[u16], game_class: impl Fn(&[u16]) -> bool
     products
 }
 
-/// Whether the devnode behind `path` lists the `HID_DEVICE_SYSTEM_GAME` compatible ID,
-/// read from Configuration Manager's cached properties without opening the device.
 fn game_class(path: &[u16]) -> bool {
     let path: Vec<u16> = path.iter().copied().chain([0]).collect();
-    game_class_from(interface_node(&path), |node, kind, ids, size| {
-        // SAFETY: `ids` is writable for its whole length, which `size` never exceeds.
-        unsafe {
-            CM_Get_DevNode_PropertyW(
-                node,
-                &DEVPKEY_Device_CompatibleIds,
-                kind,
-                Some(ids.as_mut_ptr().cast()),
-                size,
-                0,
-            )
-        }
+    game_class_from(interface_node(&path), |node, kind, ids, size| unsafe {
+        CM_Get_DevNode_PropertyW(
+            node,
+            &DEVPKEY_Device_CompatibleIds,
+            kind,
+            Some(ids.as_mut_ptr().cast()),
+            size,
+            0,
+        )
     })
 }
 
-/// Maps the devnode lookup and the compatible-ID read to the game-class answer. Only a
-/// clean read says "not a game controller": a string list without the ID, or no
-/// compatible IDs at all. Anything else cannot tell and fails closed.
 fn game_class_from(
     node: Option<u32>,
     read: impl FnOnce(u32, &mut DEVPROPTYPE, &mut [u16], &mut u32) -> CONFIGRET,
@@ -247,7 +206,7 @@ fn game_class_from(
     };
     let mut ids = [0u16; 2048];
     let mut kind = DEVPROPTYPE::default();
-    // The last unit stays NUL whatever is written, so the list stays terminated.
+
     let mut size = (size_of_val(&ids) - size_of::<u16>()) as u32;
     match read(node, &mut kind, &mut ids, &mut size) {
         CR_NO_SUCH_VALUE => false,
@@ -279,33 +238,29 @@ fn observation(
             source: SampleSource::Os,
         },
         verification,
-        // Windows holds the pad's own pushed status; reading it sends nothing to the pad.
+
         reports_changes: true,
     })
 }
 
-/// Runtime state of this source. It takes no HID grant and opens no device.
 #[derive(Default)]
 pub(crate) struct Source {
-    /// Rows sent and still online, with the name and transport they were sent with.
     shown: BTreeMap<DeviceKey, (String, Via)>,
-    /// Rows sent `SystemGone` and not yet paired with a successor, while in grace.
+
     departed: Vec<Departed>,
-    /// Rows in grace that a successor row stands for, one-to-one, with their departure.
+
     replaced: BTreeMap<DeviceKey, Ms>,
     requested: bool,
     periodic: Option<Ms>,
-    /// Set once WGI gave an identified pad a valid bucket; XInput is not consulted again.
+
     wgi_reports: bool,
-    /// Controllers seen at the last poll and their local identifiers.
+
     controllers: Vec<(RawGameController, u32)>,
     next_id: u32,
-    /// HID path facts from the last successful interface list; `None` until listed again
-    /// after a controller or HID change, Refresh or resume, or after a failed list.
+
     products: Option<HidProducts>,
 }
 
-/// A row sent `SystemGone`, kept for one-to-one pairing during its grace.
 struct Departed {
     key: DeviceKey,
     name: String,
@@ -318,15 +273,11 @@ impl Source {
         self.requested = true;
     }
 
-    /// A controller or HID interface came or went, or Refresh or resume: list the HID
-    /// interface paths again at the next poll, which is due now.
     pub(crate) fn hid_changed(&mut self) {
         self.products = None;
         self.requested = true;
     }
 
-    /// The cached HID path facts, listing them first if needed. `None` only while the
-    /// Configuration Manager list fails; the next poll then lists again.
     pub(crate) fn products(
         &mut self,
         list: impl FnOnce() -> Option<Vec<u16>>,
@@ -337,8 +288,6 @@ impl Source {
         self.products.clone()
     }
 
-    /// Hides rows in their removal grace that a successor row stands for: a replugged WGI
-    /// pad's earlier key, or a row of the provider that was replaced, each paired one-to-one.
     pub(crate) fn hide_replaced(&self, states: &mut Vec<DeviceState>) {
         states.retain(|state| {
             state.presence == Presence::Online || !self.replaced.contains_key(&state.key)
@@ -356,15 +305,12 @@ impl Source {
     pub(crate) fn take_due(&mut self, now: Ms) -> bool {
         let mut due = std::mem::take(&mut self.requested);
         if self.periodic.is_some_and(|at| at <= now) {
-            // Kept if the next poll fails.
             self.periodic = Some(now.saturating_add(REREAD_MS));
             due = true;
         }
         due
     }
 
-    /// Lists the WGI controllers and reads batteries for identified pads only. `None` when
-    /// WGI or the HID interface list fails, which says nothing about removals.
     pub(crate) fn poll(&mut self, interfaces: impl FnOnce() -> Option<Vec<u16>>) -> Option<Poll> {
         let list = RawGameController::RawGameControllers().ok()?;
         let mut controllers = Vec::new();
@@ -392,7 +338,7 @@ impl Source {
                 vid,
                 pid,
                 wireless: false,
-                // A local cast; it sends nothing to the controller.
+
                 gamepad: controller
                     .cast::<IGameController>()
                     .and_then(|controller| Gamepad::FromGameController(&controller))
@@ -425,8 +371,6 @@ impl Source {
         Some(Poll { pads, hid })
     }
 
-    /// Turns a poll into observations. `xinput` is called at most once, and only while WGI
-    /// has not produced a bucket for any identified pad.
     pub(crate) fn reconcile(
         &mut self,
         poll: Option<Poll>,
@@ -434,7 +378,6 @@ impl Source {
         now: Ms,
     ) -> Vec<HubInput> {
         let Some(Poll { pads, hid }) = poll else {
-            // Retry a failed list even when no pad was known to keep a timer running.
             self.periodic.get_or_insert(now.saturating_add(REREAD_MS));
             return Vec::new();
         };
@@ -443,8 +386,7 @@ impl Source {
         } else {
             Some(self.periodic.unwrap_or(now.saturating_add(REREAD_MS)))
         };
-        // Without identifiers, slots can only stand for the identified pads one-to-one, and
-        // only if every gamepad that could hold a slot is one of them.
+
         let slot_holders = pads.iter().filter(|pad| counted(pad, &hid)).count();
         let pads: Vec<_> = pads
             .into_iter()
@@ -475,15 +417,12 @@ impl Source {
                     via,
                     slot.bucket(),
                     None,
-                    // XInput was not exercised on hardware: WGI supplied the bucket.
                     Verification::SourceVerified,
                 ));
             }
         } else {
             let mut keys = BTreeSet::new();
             for pad in pads {
-                // Two objects reporting one id would share a key: the later one keeps its
-                // session key instead.
                 let mut key = pad.key();
                 if !keys.insert(key.clone()) {
                     key = DeviceKey(pad.session_key());
@@ -504,7 +443,6 @@ impl Source {
                     via,
                     pad.report.as_ref().and_then(bucket),
                     pad.report.as_ref().and_then(charge),
-                    // Tested on a USB cable; the Xbox Wireless Adapter is not.
                     if pad.wireless {
                         Verification::SourceVerified
                     } else {
@@ -517,9 +455,6 @@ impl Source {
         inputs
     }
 
-    /// Sends `SystemGone` for rows that went away and pairs each new row with at most one
-    /// departed row it stands for: a replugged WGI pad of the same name and transport, or
-    /// a row of the other provider that departed in this same poll.
     fn pair(&mut self, inputs: &mut Vec<HubInput>, now: Ms) {
         let shown: BTreeMap<_, _> = inputs
             .iter()
@@ -536,7 +471,7 @@ impl Source {
             .collect();
         let in_grace = |at: Ms| now < at.saturating_add(REMOVAL_GRACE_MS);
         self.departed.retain(|row| in_grace(row.at));
-        // The hub drops a grace row only on its next Tick; keep hiding well past that.
+
         self.replaced
             .retain(|_, at| now < at.saturating_add(2 * REMOVAL_GRACE_MS));
         let previous = std::mem::take(&mut self.shown);
@@ -554,7 +489,7 @@ impl Source {
         let wgi = |key: &DeviceKey| key.0.starts_with(WGI_PREFIX);
         for (key, (name, via)) in shown.iter().filter(|(key, _)| !previous.contains_key(key)) {
             self.replaced.remove(key);
-            // A row returning under its own key stands for itself, not for another row.
+
             let returning = self.departed.iter().any(|row| row.key == *key);
             self.departed.retain(|row| row.key != *key);
             if returning {
@@ -590,18 +525,16 @@ fn read_report(controller: &RawGameController) -> Option<Report> {
     })
 }
 
-/// XInput, status first: a slot whose `XInputGetState` fails is inactive and is never asked
-/// for its battery. Only the gamepad battery is read; the adapter can echo pads as headsets.
 pub(crate) fn read_xinput() -> [Option<Slot>; 4] {
     std::array::from_fn(|index| {
         let index = index as u32;
         let mut state = XINPUT_STATE::default();
-        // SAFETY: `state` is writable for the call.
+
         if unsafe { XInputGetState(index, &mut state) } != ERROR_SUCCESS.0 {
             return None;
         }
         let mut battery = XINPUT_BATTERY_INFORMATION::default();
-        // SAFETY: `battery` is writable for the call.
+
         let status =
             unsafe { XInputGetBatteryInformation(index, BATTERY_DEVTYPE_GAMEPAD, &mut battery) };
         (status == ERROR_SUCCESS.0).then_some(Slot {
@@ -611,7 +544,6 @@ pub(crate) fn read_xinput() -> [Option<Slot>; 4] {
     })
 }
 
-/// WGI arrival and removal callbacks; each only wakes the device thread.
 pub(crate) struct Watch {
     added: i64,
     removed: i64,
@@ -659,7 +591,6 @@ mod tests {
         BATTERY_TYPE_NIMH, BATTERY_TYPE_UNKNOWN, BATTERY_TYPE_WIRED,
     };
 
-    // Public product IDs of one pad model: USB cable and Bluetooth LE.
     const USB: u16 = 0x0B12;
     const BLE: u16 = 0x0B13;
 
@@ -705,7 +636,6 @@ mod tests {
         unreachable!("XInput must not be consulted")
     }
 
-    /// Applies one poll and returns the visible rows as the runtime would publish them.
     fn apply(
         source: &mut Source,
         hub: &mut Hub,
@@ -838,7 +768,7 @@ mod tests {
             rows(&states),
             [("pad:xinput:1", Some(Level::Coarse(CoarseLevel::Good)))]
         );
-        // With no active slot at all the pad stays visible, but without a guessed level.
+
         let mut source = Source::default();
         let mut hub = self::hub();
         let states = apply(
@@ -855,8 +785,7 @@ mod tests {
     fn active_bluetooth_pad_keeps_only_its_property_entry() {
         let mut source = Source::default();
         let mut hub = hub();
-        // WGI's placeholder bucket for a Bluetooth pad is never shown, and with no
-        // identified USB or adapter pad XInput is not consulted.
+
         let fake = Some(report(10, 100));
         let states = apply(
             &mut source,
@@ -866,7 +795,7 @@ mod tests {
             0,
         );
         assert!(states.is_empty());
-        // Even after WGI proved itself on a USB pad, the Bluetooth pad stays omitted.
+
         let states = apply(
             &mut source,
             &mut hub,
@@ -905,7 +834,7 @@ mod tests {
             rows(&states),
             [("pad:xinput:0", Some(Level::Coarse(CoarseLevel::Full)))]
         );
-        // Once WGI reports, it is the only provider; the XInput row does not linger.
+
         let states = apply(
             &mut source,
             &mut hub,
@@ -917,7 +846,7 @@ mod tests {
             rows(&states),
             [("pad:wgi:1", Some(Level::Coarse(CoarseLevel::Good)))]
         );
-        // A later null report stays on WGI instead of switching back.
+
         let states = apply(
             &mut source,
             &mut hub,
@@ -933,7 +862,6 @@ mod tests {
 
     #[test]
     fn simultaneous_usb_and_bluetooth_pads_are_not_associated() {
-        // WGI: only the USB pad; a non-Microsoft controller is never identified.
         let mut source = Source::default();
         let mut hub = hub();
         let sony = Pad {
@@ -958,7 +886,7 @@ mod tests {
             rows(&states),
             [("pad:wgi:1", Some(Level::Coarse(CoarseLevel::Low)))]
         );
-        // XInput: the Bluetooth pad's disconnected slot is not counted or shown.
+
         let mut source = Source::default();
         let mut hub = self::hub();
         let states = apply(
@@ -979,7 +907,7 @@ mod tests {
             rows(&states),
             [("pad:xinput:1", Some(Level::Coarse(CoarseLevel::Low)))]
         );
-        // One product on Bluetooth and another transport: neither can be identified.
+
         let mut source = Source::default();
         let mut hub = self::hub();
         let states = apply(
@@ -990,7 +918,7 @@ mod tests {
             0,
         );
         assert!(states.is_empty());
-        // More usable slots than identified pads: no slot can be attributed.
+
         let mut source = Source::default();
         let mut hub = self::hub();
         let states = apply(
@@ -1023,7 +951,7 @@ mod tests {
         assert_eq!(source.deadline(), Some(60_005));
         assert!(!source.take_due(60_004));
         assert!(source.take_due(60_005));
-        // A failed poll keeps the row and the next periodic poll.
+
         assert!(source.reconcile(None, no_xinput, 60_005).is_empty());
         assert_eq!(source.deadline(), Some(120_005));
         let states = apply(&mut source, &mut hub, poll(vec![], &[]), no_xinput, 70_000);
@@ -1037,14 +965,14 @@ mod tests {
         let mut hub = hub();
         source.request();
         assert!(source.take_due(5));
-        // The startup list fails before any pad is known: retry rather than wait for events.
+
         assert!(source.reconcile(None, no_xinput, 5).is_empty());
         assert_eq!(source.deadline(), Some(60_005));
         assert!(source.take_due(60_005));
         assert!(source.reconcile(None, no_xinput, 60_005).is_empty());
         assert_eq!(source.deadline(), Some(120_005));
         assert!(source.take_due(120_005));
-        // A list that succeeds with no pad stops retrying.
+
         apply(&mut source, &mut hub, poll(vec![], &[]), no_xinput, 120_005);
         assert_eq!(source.deadline(), None);
     }
@@ -1103,7 +1031,6 @@ mod tests {
 
     #[test]
     fn wgi_and_xinput_rows_report_their_own_changes() {
-        // Windows holds the pad's own pushed status; reading it sends nothing to the pad.
         let mut source = Source::default();
         let mut first = hub();
         let states = apply(
@@ -1130,7 +1057,6 @@ mod tests {
 
     #[test]
     fn only_cabled_wgi_rows_are_hardware_tested() {
-        // `report`: WGI supplies the bucket, so XInput is not consulted.
         let verification = |wireless, report: Option<Report>, slots: fn() -> [Option<Slot>; 4]| {
             let mut source = Source::default();
             let mut hub = hub();
@@ -1144,12 +1070,12 @@ mod tests {
             verification(false, full(), no_xinput),
             ("pad:wgi:1".into(), Verification::HardwareTested)
         );
-        // The Xbox Wireless Adapter is untested.
+
         assert_eq!(
             verification(true, full(), no_xinput),
             ("pad:wgi:1".into(), Verification::SourceVerified)
         );
-        // XInput is untested, cabled or not.
+
         fn wired() -> [Option<Slot>; 4] {
             [
                 slot(BATTERY_TYPE_WIRED, BATTERY_LEVEL_FULL),
@@ -1183,7 +1109,7 @@ mod tests {
             no_xinput,
             0,
         );
-        // WGI hands the same pad back as a new controller object.
+
         let states = apply(
             &mut source,
             &mut hub,
@@ -1195,7 +1121,7 @@ mod tests {
             rows(&states),
             [("pad:wgi:2", Some(Level::Coarse(CoarseLevel::Full)))]
         );
-        // A different pad that left is still shown in its grace.
+
         let other = Pad {
             name: "Other Controller".into(),
             ..pad(3, USB, full())
@@ -1225,7 +1151,7 @@ mod tests {
             vid: 0x3537,
             ..pad(id, 0x1000, None)
         };
-        // A Microsoft wheel or joystick is not a gamepad and is never identified.
+
         let wheel = Pad {
             gamepad: false,
             ..pad(1, 0x0001, None)
@@ -1240,7 +1166,7 @@ mod tests {
             0,
         );
         assert!(states.is_empty());
-        // Two USB gamepads, one third-party: the slots cannot be attributed.
+
         let mut source = Source::default();
         let mut hub = self::hub();
         let states = apply(
@@ -1288,7 +1214,6 @@ mod tests {
         false
     }
 
-    /// A compatible-ID read that answers `status` with `kind` and the NUL-separated `ids`.
     fn cached(
         status: CONFIGRET,
         kind: DEVPROPTYPE,
@@ -1364,14 +1289,12 @@ mod tests {
                 CLASSIC,
                 LE,
                 r"\\?\HID#ConvertedDevice&Col01#1&2&0&0000#{4d1e55b2}",
-                // The instance segment is never read, even when it looks like a VID.
                 r"\\?\HID#ConvertedDevice&Col02#5&2d8b045e&0&0000#{4d1e55b2}",
             ]),
             no_game_class,
         );
         assert_eq!(products, known(&[(MICROSOFT, 0x02E0), (MICROSOFT, 0x0B13)]));
-        // Microsoft's Bluetooth SIG company ID (0x0006), or a path that cannot be parsed
-        // but mentions Microsoft's USB VID, rules out every Microsoft pad.
+
         for unparsable in [
             r"\\?\hid#{00001124-0000-1000-8000-00805f9b34fb}_vid&0002045e#1&2&0&0000#{4d1e55b2}",
             r"\\?\HID#VID_045E&PID_XYZ#1&2&0&0000#{4d1e55b2}",
@@ -1387,16 +1310,16 @@ mod tests {
     fn other_bluetooth_vendors_do_not_hide_xbox_pads() {
         const APPLE: &str = r"\\?\hid#{00001124-0000-1000-8000-00805f9b34fb}_vid&0001004c_pid&0267&col01#1&2&0&0000#{4d1e55b2}";
         const ZERO: &str = r"\\?\HID#{00001812-0000-1000-8000-00805f9b34fb}_Dev_VID&000000_PID&0000_REV&0000_000000000000#1&2&0&0000#{4d1e55b2}";
-        // Another SIG company, and a zero source without a game-class compatible ID.
+
         for path in [APPLE, ZERO] {
             let products = non_usb_products(&list(&[path]), no_game_class);
             assert!(!products.microsoft_unknown, "{path}");
             assert!(products.non_usb.is_empty());
         }
-        // A game-class device whose VID cannot be read still fails closed.
+
         let game = |path: &[u16]| String::from_utf16_lossy(path) == ZERO;
         assert!(non_usb_products(&list(&[APPLE, ZERO]), game).microsoft_unknown);
-        // A parsed product or a SIG company never needs the devnode lookup.
+
         let unread = |_: &[u16]| -> bool { unreachable!("parsed paths need no lookup") };
         assert!(!non_usb_products(&list(&[APPLE, CLASSIC, LE]), unread).microsoft_unknown);
     }
@@ -1430,13 +1353,13 @@ mod tests {
         let expected = Some(known(&[(MICROSOFT, BLE)]));
         assert_eq!(source.products(listed), expected);
         assert_eq!(source.products(unlisted), expected);
-        // Only a failed Configuration Manager list is retried at the next poll.
+
         source.hid_changed();
         assert_eq!(source.deadline(), Some(0));
         assert_eq!(source.products(|| None), None);
         assert_eq!(source.products(listed), expected);
         assert_eq!(source.products(unlisted), expected);
-        // An unparsable path is a successful list that identifies no Microsoft pad.
+
         source.hid_changed();
         let unparsable = || Some(list(&[r"\\?\HID#VID_045E#1&2&0&0000#{4d1e55b2}"]));
         assert_eq!(source.products(unparsable), Some(UNKNOWN));
@@ -1455,7 +1378,7 @@ mod tests {
             no_xinput,
             0,
         );
-        // Unplugging one of two identical pads leaves its offline row in grace.
+
         let states = apply(
             &mut source,
             &mut hub,
@@ -1473,7 +1396,7 @@ mod tests {
                 ("pad:wgi:2", Presence::Offline)
             ]
         );
-        // Replugged, it comes back under a new key and stands for that one row only.
+
         let states = apply(
             &mut source,
             &mut hub,
@@ -1490,7 +1413,6 @@ mod tests {
         );
     }
 
-    // Synthetic; real ids are opaque per-app strings.
     const NRID: &str = "{wgi/nrid/Example-Controller-0001}";
     const NRID_2: &str = "{wgi/nrid/Example-Controller-0002}";
 
@@ -1510,13 +1432,13 @@ mod tests {
         let hex = key.0.strip_prefix(WGI_PREFIX).unwrap();
         assert_eq!(hex.len(), 16);
         assert!(hex.bytes().all(|b| b.is_ascii_hexdigit()));
-        // Only the prefix and 16 hex digits: no part of the raw id.
+
         for raw in [NRID, "nrid", "Example", "Controller"] {
             assert!(!key.0.contains(raw), "{raw}");
         }
-        // The key is fixed across releases: a known value, not a per-process hash.
+
         assert_eq!(stable_id("a"), Some(0xaf63_dc4c_8601_ec8c));
-        // No usable id: the per-session counter key.
+
         for empty in ["", "   "] {
             assert_eq!(stable_id(empty), None);
             assert_eq!(stable_pad(7, empty).key().0, "pad:wgi:7");
@@ -1534,7 +1456,7 @@ mod tests {
             no_xinput,
             0,
         );
-        // Reconnected (or the app restarted): a new WGI object with the same id.
+
         let again = apply(
             &mut source,
             &mut hub,
@@ -1550,7 +1472,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(first[0].key.clone(), Presence::Online)]
         );
-        // Two identical pads have distinct ids and so distinct keys.
+
         let both = apply(
             &mut source,
             &mut hub,
@@ -1560,7 +1482,7 @@ mod tests {
         );
         assert_eq!(both.len(), 2);
         assert_ne!(both[0].key, both[1].key);
-        // Should two objects ever report one id, the second falls back to its counter.
+
         let mut source = Source::default();
         let mut hub = self::hub();
         let same = apply(
@@ -1587,7 +1509,7 @@ mod tests {
             no_xinput,
             0,
         );
-        // B is unplugged, then A is unplugged and replugged within B's grace.
+
         apply(
             &mut source,
             &mut hub,

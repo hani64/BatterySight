@@ -1,0 +1,103 @@
+# Vendor & System Protocols
+
+## Engine Selection
+
+`crates/core/src/engines/mod.rs` resolves a physical HID group's `Selection` before opening handles (`select`, `select_with`, `wants`, `Selection::reads`):
+
+- Matches catalog candidates by VID/PID descriptors first; only asks the caller for cached PnP product metadata when a candidate has a `product` gate (`None` means metadata unavailable, never a mismatch).
+- A cataloged USB PID must pass its own descriptor/product gates and never falls back to a broad vendor family default.
+- Ambiguous matches (multiple entries or multiple collections tying for a role) fail closed (returning `None`).
+- Once selected, a handle open failure never silently reselects another entry or promotes an alternate collection to the command role.
+- `shared_key` reports keys built without a unique hardware serial/unit ID so `Hub::claim` can disambiguate identical devices present simultaneously.
+
+## SteelSeries
+
+`crates/core/src/engines/steelseries.rs` supports SteelSeries Nova dongles (unnumbered reports) and base stations (numbered reports), battery-only.
+
+- **Timing**:
+  - `REPLY_MS` (`2_000` ms): `B0` replies have no transaction ID and are indistinguishable from GG traffic, so only the first compatible reply inside this window is attributed to a query.
+  - `STATION_SETTLE_MS` (`5_000` ms) / `DONGLE_SETTLE_MS` (`1_000` ms): delay after discovery before the first query.
+- **Framing and scales**:
+  - Windows supplies a leading `0x00` report ID byte before unnumbered `B0` reports; transport code does not strip it.
+  - Command collection (`send`) also carries `B0` input replies; `receive` carries event pushes (`B5`/`B7`/`B9`/`BB`).
+  - Nova 7 uses quarter steps (`0..=4`); Nova Pro uses eight steps truncated to whole percent; Nova 5 / 3P / Omni / Elite report direct percentages (with Nova 5X at its documented offset).
+  - GameBuds (`B5`) use bits 0 and 1 for active buds (reporting the lower active-bud level); BT state bytes `[2..4]` are ignored, and `B9`/`BB` are transparency/mic-mute settings rather than link/charge events.
+- **Link vs. battery separation**:
+  - Link-change notifications update presence only without altering the last battery reading's age or source.
+  - A docked bud's reading belongs to its previous link, not the next one; on link-up without a sample, the engine waits for battery input before publishing.
+  - `B7` charging enums are kept distinct from `B0` headset-battery status; unknown charge alone cannot establish presence.
+
+## HyperX
+
+`crates/core/src/engines/hyperx.rs` supports `HyperxReport::Hx66` (Cloud III / Cloud II Core), `HyperxReport::Alpha21bb` (`21 BB`, Cloud Alpha), and `HyperxReport::Universal` (`50`/`52`/`FB 0A`, e.g., Cloud Alpha 2 and Pulsefire Haste 2 Wireless).
+
+- Replies and pushes use distinct selectors even on a shared open handle; only documented payload offsets are read (ignoring opaque trailing bytes such as Cloud Alpha's `0B` tail and mute state, which has no battery-model equivalent).
+- Off bursts include a zero-voltage battery push that is handled as off/asleep rather than a 0% sample.
+- Same-selector traffic from another open handle (e.g., NGENUITY) can satisfy an in-flight step at most once and never opens, extends, or restarts a grant.
+- **Universal receivers**:
+  - Only dedicated target `0` is admitted (routing bits are never masked).
+  - `FF` ACKs/NACKs never advance battery state.
+  - `53 01 00` on a shared handle can disprove a link (`Asleep`), never establish one.
+  - `FB 0A 01` link edges obtain scheduler authority on the input edge and spend it after the settle grace.
+  - Push and query replies share the same frame shape with no transaction ID.
+
+## Rapoo
+
+`crates/core/src/engines/rapoo.rs` reads Rapoo VT mice from interrupt input only (`select` assigns a unique `receive` collection and never assigns a command role).
+
+- Re-checks the preselected collection's descriptor at engine construction (cached PnP product gates are enforced only during pre-open admission).
+- `decode` returns `None` for non-matching frames and `Some(None)` for documented unavailable percentage values.
+- Optional model PID fields are not unit IDs (`0` may appear on padded Windows reads).
+- `RefreshNow`, `Arrival`, and `Resume` passively observe the existing reader with no writes or deadlines.
+- `0x7F` heartbeats prove presence without refreshing the last measurement's timestamp/age; status charging bits are left unknown where public sources disagree.
+
+## Pulsar SONiX
+
+`crates/core/src/engines/sonix.rs` implements the report-0 65-byte (`0x00` + 64 wire bytes) control mailbox and Fusion2 `MI_01` report-5 events.
+
+- Checksum: little-endian sum of wire bytes `0..62` equals `0x008A` (excluding Windows' leading `0x00` report ID byte).
+- **Safe shared-mailbox protocol**:
+  - No `SET` is issued until a preflight `GET` observes a known non-busy buffer; the preflight never supplies a battery reading or link-down result (it may hold another client's latched reply).
+  - Any busy report blocks a `SET`; only a completed reply matching our command proves it ran.
+  - Feature transactions budget a preflight `GET`, subsequent `GET`s, and at most two `SET`s within one bounded recovery deadline.
+  - A link-down cancels the active conversation, but an already-submitted overlapped `GET` keeps the slot occupied until its deadline/dequeue.
+- **Fusion2 events**:
+  - `05 07` battery pushes appear at wake/cable transitions (not guaranteed on every percent change); a valid push before fallback dispatch cancels the fallback, while only a real link edge arms the fallback or admits level-triggered reads.
+  - Authority is acquired on the link edge itself so a late `Tick` cannot revive an expired edge.
+  - Feinmann has no verified wake event to clear a previous terminal `05`.
+
+## System Path Parsing
+
+`crates/win/src/system/mod.rs` classifies HID device paths purely from Configuration Manager path strings without opening any device:
+
+- `HidBus` (`hid_bus`): `Usb` (`HID#VID_...`), `Bluetooth` (`HID#{00001124-...}` Classic or `HID#{00001812-...}` GATT/LE), or `Other`.
+- `PathVendor` (`path_vendor`): parses only the hardware segment (between the 1st and 2nd `#`, never the instance segment) into `UsbIf { vid, pid }` (`vid_045e&pid_0b12`, `vid&0002045e_pid&02e0`, `vid&02045e_pid&0b13`), `BluetoothSig(u16)` (source `0001`/`01`), or `Unknown`.
+- `present_products` / `products_in`: extracts present USB-IF VID:PIDs from the NUL-separated interface list text alone.
+
+## Bluetooth Cache
+
+`crates/win/src/system/bluetooth.rs` reads local cached Windows PnP devnode properties without opening Bluetooth handles or initiating inquiries. Instance IDs (which can contain radio MAC addresses) are used only in-place during scanning and never retained in observations or diagnostics.
+
+- Uses `CM_Get_Device_ID_ListW` unfiltered (`CM_GETIDLIST_FILTER_NONE`, avoiding service filters that can create devnodes) and locates nodes with `CM_LOCATE_DEVNODE_NORMAL` (currently present in the device tree) vs `CM_LOCATE_DEVNODE_PHANTOM` (installed but absent, for cached metadata).
+- Reads `DEVPKEY_Device_ContainerId`, friendly name (skipping fallback raw-address names), `DEVPKEY_Bluetooth_ClassOfDevice`, `IsConnected` (checked only on the peer `DEV_` node because HOGP service nodes remain present when a pad is off), and the cached battery percentage key (`{104EA319-6EE2-4701-BD47-8DDBF425BBE5}`, pid 2).
+- **Phantom vs. present folding**: a present devnode's battery always beats a phantom devnode's frozen value (e.g., an old pairing's HFP node lingering in the same container); between nodes of equal presence, the lower value wins.
+- **BLE device kind**: BLE peers lack Class of Device, so `hid_node_usages` inspects `HardwareIds` (`UP:xxxx_U:yyyy`) and `MatchingDeviceId` on HID devnodes sharing the container (Generic Desktop usages `4`/`5` = controller, `2` = mouse, `6` = keyboard; game wins, mouse+keyboard fails closed to `None` -> `Other`).
+- **Coalesced connect follow-ups**: schedules scans at 4 s and 15 s (`CONNECT_SETTLE_MS`, since BLE levels settle ~8 s after connect) on radio link events, never periodically while idle. Retries a failed scan once until a scan succeeds while idle.
+
+## Xbox Controllers
+
+`crates/win/src/system/xbox.rs` reads USB-cabled and Xbox Wireless Adapter controllers from local driver state via `Windows.Gaming.Input` (`RawGameController` / `Gamepad::TryGetBatteryReport`) with `XInput` as fallback. It sends nothing to any controller (no rumble, no `XInputSetState`, no GIP writes, no GameInput).
+
+- **Excluding Bluetooth pads**: over Bluetooth, WGI reports a placeholder lowest bucket and XInput reports disconnected. `xbox.rs` parses cached HID interface paths (`HidProducts` via `non_usb_products`) and excludes any Microsoft product appearing on a non-USB HID path, carrying Microsoft's Bluetooth SIG company ID (`0x0006`), or failing to parse when its hardware segment mentions Microsoft's VID or its devnode lists `HID_DEVICE_SYSTEM_GAME` (failing closed on unreadable compatible IDs).
+- **Quantization & provider lock**: only trusts documented WGI 100/70/40/10% buckets. Once WGI produces a valid bucket for an identified pad, XInput is never consulted again. XInput checks `XInputGetState` first and reads only `BATTERY_DEVTYPE_GAMEPAD` (ignoring adapter headset echoes), and maps slots only when every gamepad eligible for an XInput slot is an identified pad.
+- **Stable keys**: hashes non-empty `NonRoamableId` with fixed 64-bit FNV-1a into `pad:wgi:<16 hex>` (never storing the raw opaque ID); falls back to per-session `pad:wgi:<counter>` if absent or duplicated across two objects.
+- **Grace hiding**: pairs replugged WGI objects (same name/transport) or WGI-replacing-XInput rows 1-to-1 with departed rows in grace so duplicates do not linger.
+- Polls local driver state every 30 s only while a controller is present (or retrying a failed initial list).
+
+## Controller Handover
+
+`crates/win/src/system/handover.rs` deduplicates rows when an Xbox controller switches between Bluetooth (`bt:`) and a USB cable (`pad:`), which share no container ID, PID, or address.
+
+- Pairs a controller row of one family departing and one of the other family arriving within `WINDOW_MS` (15 s, covering ~6 s Bluetooth reconnect plus the 4 s connect follow-up).
+- Pairing is 1-to-1: the departed row is hidden for the rest of its grace period; online rows are never hidden, and non-controller rows never pair.
+- Purely operates on published snapshots without touching any device.

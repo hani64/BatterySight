@@ -1,11 +1,3 @@
-//! HID interface enumeration and grouping by physical device.
-//!
-//! Interfaces are opened with access 0 and shared read/write, only long enough to read
-//! attributes and capabilities, which the HID class driver serves without a request to the
-//! device; identity and product metadata come from Configuration Manager. No reports are
-//! read or written here. [`product_string`] is a legacy HID request made only after
-//! Logitech admission, never to resolve a catalog selector.
-
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -36,31 +28,21 @@ use windows::core::{GUID, PCWSTR};
 static NEXT_COLLECTION_ID: AtomicU32 = AtomicU32::new(1);
 static NEXT_GROUP_ID: AtomicU32 = AtomicU32::new(1);
 
-/// Attempts at fetching the interface list when it grows between the size query and the fetch.
 const LIST_ATTEMPTS: usize = 4;
 
-/// Product string buffer in UTF-16 units: USB allows 126 characters plus the NUL.
 const PRODUCT_LEN: usize = 128;
 
-/// Device instance id buffer in UTF-16 units: `MAX_DEVICE_ID_LEN` (200) plus the NUL.
 const INSTANCE_ID_LEN: usize = 201;
 
-/// A Plug and Play container id (`DEVPKEY_Device_ContainerId`): one per physical device,
-/// shared by its HID interfaces and its audio endpoints. The GUID's bytes in text order.
 pub type ContainerId = [u8; 16];
 
-/// The container Windows gives every non-removable device
-/// (`{00000000-0000-0000-FFFF-FFFFFFFFFFFF}`): shared by unrelated devices, so it
-/// identifies none of them.
 const SYSTEM_CONTAINER: u128 = 0x0000_0000_0000_0000_FFFF_FFFF_FFFF_FFFF;
 
-/// `guid` as a [`ContainerId`]; `None` for an unset or shared system container.
 pub(crate) fn container_id(guid: &GUID) -> Option<ContainerId> {
     let id = guid.to_u128();
     (id != 0 && id != SYSTEM_CONTAINER).then(|| id.to_be_bytes())
 }
 
-/// `container` as 32 uppercase hex digits, in the GUID's text order without dashes.
 pub(crate) fn container_hex(container: &ContainerId) -> String {
     let mut hex = String::with_capacity(2 * container.len());
     for byte in container {
@@ -69,25 +51,16 @@ pub(crate) fn container_hex(container: &ContainerId) -> String {
     hex
 }
 
-/// One HID top-level collection found on the system.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HidInterface {
-    /// UTF-16 device interface path including the trailing NUL, ready for `CreateFileW`.
     pub path: Vec<u16>,
     pub collection: Collection,
-    /// Container id of the interface's device node; `None` when it cannot be read.
+
     pub container: Option<ContainerId>,
-    /// The Configuration Manager node, available for cached metadata during this scan.
+
     pub(crate) node: Option<u32>,
 }
 
-/// Lists the present HID interfaces in the order Configuration Manager returns them, or
-/// `None` when Configuration Manager cannot list them (which says nothing about what is
-/// present).
-///
-/// Each interface gets a fresh `CollectionId`. Only attributes and capabilities are read; both
-/// come from the HID class driver without a request to the device. An interface whose
-/// attributes or capabilities cannot be read is skipped. Names are not fetched here.
 pub fn enumerate() -> Option<Vec<HidInterface>> {
     let list = interface_list()?;
     Some(
@@ -98,11 +71,6 @@ pub fn enumerate() -> Option<Vec<HidInterface>> {
     )
 }
 
-/// Key shared by every collection of one physical device.
-///
-/// Lowercases `path`, then joins the hardware segment (between the 1st and 2nd `#`) without
-/// its `&colNN` parts and the instance segment (between the 2nd and 3rd `#`) without its last
-/// `&…` part. Returns an empty string when the path has fewer than three `#`.
 pub fn physical_key(path: &str) -> String {
     let lower = path.to_lowercase();
     let mut segments = lower.splitn(4, '#');
@@ -136,9 +104,6 @@ enum PhysicalIdentity {
     Path(String),
 }
 
-/// Groups a VID/PID by its non-system PnP container. An interface without a container
-/// joins its [`physical_key`] siblings only if they agree on one known container.
-/// Groups and their members keep first-seen order. Every call assigns fresh `GroupId`s.
 pub fn group(interfaces: Vec<HidInterface>) -> Vec<(HidGroup, Vec<HidInterface>)> {
     let missing: HashSet<_> = interfaces
         .iter()
@@ -194,7 +159,6 @@ fn vid_pid(interface: &HidInterface) -> (u16, u16) {
     (interface.collection.vid, interface.collection.pid)
 }
 
-/// Decodes a UTF-16 path up to its first NUL.
 fn path_string(path: &[u16]) -> String {
     let end = path
         .iter()
@@ -203,8 +167,6 @@ fn path_string(path: &[u16]) -> String {
     String::from_utf16_lossy(&path[..end])
 }
 
-/// Reads `MI_xx` only from a device instance ID's hardware component, not its bus or
-/// instance-specific suffix. The HID and USB buses use the same hex interface token.
 fn interface_number(instance: &[u16]) -> Option<u8> {
     let mut components = instance.split(|&unit| unit == u16::from(b'\\'));
     let (bus, hardware, suffix) = (components.next()?, components.next()?, components.next()?);
@@ -238,19 +200,15 @@ fn interface_number(instance: &[u16]) -> Option<u8> {
     Some(digit(hi)? * 16 + digit(lo)?)
 }
 
-/// `col` followed by exactly two hex digits, the `&colNN` top-level collection suffix
-/// (`Colb(2)`, 0x00-0xFF, in Microsoft's HIDClass hardware IDs).
 fn is_collection_part(part: &str) -> bool {
     part.strip_prefix("col")
         .is_some_and(|digits| digits.len() == 2 && digits.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// The present HID interface paths as a NUL-separated, double-NUL-terminated list, or `None`
-/// when Configuration Manager fails.
 pub(crate) fn interface_list() -> Option<Vec<u16>> {
     for _ in 0..LIST_ATTEMPTS {
         let mut len = 0u32;
-        // SAFETY: `len` is a valid out pointer and the GUID outlives the call.
+
         let status = unsafe {
             CM_Get_Device_Interface_List_SizeW(
                 &mut len,
@@ -263,7 +221,7 @@ pub(crate) fn interface_list() -> Option<Vec<u16>> {
             return None;
         }
         let mut buffer = vec![0u16; len as usize];
-        // SAFETY: the buffer is writable for its full length, which the wrapper passes along.
+
         let status = unsafe {
             CM_Get_Device_Interface_ListW(
                 &GUID_DEVINTERFACE_HID,
@@ -282,11 +240,7 @@ pub(crate) fn interface_list() -> Option<Vec<u16>> {
     None
 }
 
-/// Opens one interface without access rights, shared read/write, for queries only.
-///
-/// `path` must be NUL-terminated.
 fn open_for_query(path: &[u16]) -> Option<OwnedHandle> {
-    // SAFETY: `path` is NUL-terminated and outlives the call.
     let handle = unsafe {
         CreateFileW(
             PCWSTR(path.as_ptr()),
@@ -302,7 +256,6 @@ fn open_for_query(path: &[u16]) -> Option<OwnedHandle> {
     Some(OwnedHandle(handle))
 }
 
-/// Reads one interface's identity from the HID class driver.
 fn query(path: &[u16]) -> Option<HidInterface> {
     let mut wide = Vec::with_capacity(path.len() + 1);
     wide.extend_from_slice(path);
@@ -313,27 +266,26 @@ fn query(path: &[u16]) -> Option<HidInterface> {
         Size: size_of::<HIDD_ATTRIBUTES>() as u32,
         ..Default::default()
     };
-    // SAFETY: the handle is open and `attributes` is a valid out pointer with `Size` set.
+
     if !unsafe { HidD_GetAttributes(handle.0, &mut attributes) } {
         return None;
     }
 
     let mut preparsed = PHIDP_PREPARSED_DATA::default();
-    // SAFETY: the handle is open and `preparsed` is a valid out pointer.
+
     if !unsafe { HidD_GetPreparsedData(handle.0, &mut preparsed) } {
         return None;
     }
     let preparsed = PreparsedData(preparsed);
     let mut caps = HIDP_CAPS::default();
-    // SAFETY: `preparsed` came from `HidD_GetPreparsedData` and is freed only on drop.
+
     if unsafe { HidP_GetCaps(preparsed.0, &mut caps) } != HIDP_STATUS_SUCCESS {
         return None;
     }
 
     let instance = instance_id(&wide);
     let interface = instance.as_ref().and_then(|id| interface_number(id));
-    // Linux hidraw and the USB captures identify MI_01 and report 05, not the Windows
-    // top-level usage or padded report width. Inspect the cached descriptor, not input.
+
     let input_report_05 = if attributes.VendorID == 0x3710
         && matches!(attributes.ProductID, 0x5402 | 0x5403)
         && interface == Some(1)
@@ -370,7 +322,7 @@ fn declares_input_05(preparsed: PHIDP_PREPARSED_DATA, caps: &HIDP_CAPS) -> Optio
     let mut count = caps.NumberInputValueCaps;
     if count != 0 {
         let mut values = vec![HIDP_VALUE_CAPS::default(); usize::from(count)];
-        // SAFETY: the buffer holds `count` caps and the caller owns the preparsed data.
+
         let status =
             unsafe { HidP_GetValueCaps(HidP_Input, values.as_mut_ptr(), &mut count, preparsed) };
         if status != HIDP_STATUS_SUCCESS {
@@ -389,7 +341,7 @@ fn declares_input_05(preparsed: PHIDP_PREPARSED_DATA, caps: &HIDP_CAPS) -> Optio
         return Some(false);
     }
     let mut buttons = vec![HIDP_BUTTON_CAPS::default(); usize::from(count)];
-    // SAFETY: the buffer holds `count` caps and the caller owns the preparsed data.
+
     let status =
         unsafe { HidP_GetButtonCaps(HidP_Input, buttons.as_mut_ptr(), &mut count, preparsed) };
     if status != HIDP_STATUS_SUCCESS {
@@ -403,13 +355,12 @@ fn declares_input_05(preparsed: PHIDP_PREPARSED_DATA, caps: &HIDP_CAPS) -> Optio
     )
 }
 
-/// The PnP instance ID of the device node behind the NUL-terminated interface path.
 fn instance_id(path: &[u16]) -> Option<[u16; INSTANCE_ID_LEN]> {
     let mut instance = [0u16; INSTANCE_ID_LEN];
     let mut kind = DEVPROPTYPE::default();
-    // The last unit is left out, so the id stays NUL-terminated whatever is written.
+
     let mut size = (size_of_val(&instance) - size_of::<u16>()) as u32;
-    // SAFETY: `path` is NUL-terminated; `instance` is writable for the `size` bytes passed.
+
     let status = unsafe {
         CM_Get_Device_Interface_PropertyW(
             PCWSTR(path.as_ptr()),
@@ -428,8 +379,7 @@ fn instance_id(path: &[u16]) -> Option<[u16; INSTANCE_ID_LEN]> {
 
 fn locate_node(instance: &[u16; INSTANCE_ID_LEN]) -> Option<u32> {
     let mut node = 0u32;
-    // SAFETY: `node` is a valid out pointer; `instance` ends in a NUL the property read
-    // could not overwrite.
+
     let status = unsafe {
         CM_Locate_DevNodeW(
             &mut node,
@@ -440,18 +390,15 @@ fn locate_node(instance: &[u16; INSTANCE_ID_LEN]) -> Option<u32> {
     (status == CR_SUCCESS).then_some(node)
 }
 
-/// The present device node behind a NUL-terminated interface path, from cached
-/// Configuration Manager data only.
 pub(crate) fn interface_node(path: &[u16]) -> Option<u32> {
     locate_node(&instance_id(path)?)
 }
 
-/// Reads a cached physical identity without opening the device.
 pub(crate) fn node_container(node: u32) -> windows::core::Result<Option<ContainerId>> {
     let mut kind = DEVPROPTYPE::default();
     let mut guid = GUID::zeroed();
     let mut size = size_of::<GUID>() as u32;
-    // SAFETY: `guid` is writable for the `size` bytes passed.
+
     let status = unsafe {
         CM_Get_DevNode_PropertyW(
             node,
@@ -477,19 +424,17 @@ pub(crate) fn cm_result(status: CONFIGRET) -> windows::core::Result<()> {
     if status == CR_SUCCESS {
         return Ok(());
     }
-    // SAFETY: maps a return code; no pointers involved.
+
     WIN32_ERROR(unsafe { CM_MapCrToWin32Err(status, ERROR_GEN_FAILURE.0) }).ok()
 }
 
-/// The bus-reported name cached by PnP, not a HID product-string request. A composite
-/// device's name can be on its parent; do not cross a container boundary to use it.
 pub(crate) fn cached_product_name(interface: &HidInterface) -> Option<String> {
     let mut node = interface.node?;
     loop {
         let mut name = [0u16; PRODUCT_LEN];
         let mut size = size_of_val(&name) as u32;
         let mut kind = DEVPROPTYPE::default();
-        // SAFETY: `name` is writable for the `size` bytes passed.
+
         let status = unsafe {
             CM_Get_DevNode_PropertyW(
                 node,
@@ -505,7 +450,7 @@ pub(crate) fn cached_product_name(interface: &HidInterface) -> Option<String> {
         }
         let id = interface.container?;
         let mut parent = 0;
-        // SAFETY: `parent` is a valid out pointer.
+
         if unsafe { CM_Get_Parent(&mut parent, node, 0) } != CR_SUCCESS
             || node_container(parent).ok().flatten() != Some(id)
         {
@@ -515,11 +460,6 @@ pub(crate) fn cached_product_name(interface: &HidInterface) -> Option<String> {
     }
 }
 
-/// The product string of the interface at `path`, or an empty string on any failure.
-///
-/// `HidD_GetProductString` is a request to the device and can block for seconds, for example
-/// on a paired but disconnected Bluetooth device. Call it only after Logitech admission.
-/// `path` may include the trailing NUL.
 pub fn product_string(path: &[u16]) -> String {
     let terminated;
     let path = if path.last() == Some(&0) {
@@ -532,7 +472,7 @@ pub fn product_string(path: &[u16]) -> String {
         return String::new();
     };
     let mut buffer = [0u16; PRODUCT_LEN];
-    // SAFETY: the handle is open and the buffer is writable for the byte length passed.
+
     let ok = unsafe {
         HidD_GetProductString(
             handle.0,
@@ -547,22 +487,18 @@ pub fn product_string(path: &[u16]) -> String {
     }
 }
 
-/// Closes the handle on drop.
 pub(crate) struct OwnedHandle(pub(crate) HANDLE);
 
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
-        // SAFETY: the handle came from a successful `CreateFileW` and is closed only here.
         let _ = unsafe { CloseHandle(self.0) };
     }
 }
 
-/// Frees the preparsed data on drop.
 struct PreparsedData(PHIDP_PREPARSED_DATA);
 
 impl Drop for PreparsedData {
     fn drop(&mut self) {
-        // SAFETY: the data came from a successful `HidD_GetPreparsedData` and is freed only here.
         let _ = unsafe { HidD_FreePreparsedData(self.0) };
     }
 }
@@ -811,13 +747,10 @@ mod tests {
 
     #[test]
     fn system_container_is_no_container() {
-        // Every non-removable device shares it: onboard speakers must not count as a
-        // headset's audio.
         let system = GUID::from_u128(0x0000_0000_0000_0000_FFFF_FFFF_FFFF_FFFF);
         assert_eq!(container_id(&system), None);
     }
 
-    /// Manual hardware check: `cargo test -p batterysight-win -- --ignored --nocapture`.
     #[test]
     #[ignore = "reads the HID devices of this machine"]
     fn print_enumeration() {

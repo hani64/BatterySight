@@ -1,27 +1,3 @@
-//! Troubleshooting log of every report the runtime sends and reads, of audio activity, of
-//! groups held back or given up and of UI events.
-//!
-//! The app enables tracing at startup. Each write the reactor started and each input report
-//! read is appended to `%LOCALAPPDATA%\BatterySight\sends.log` as
-//! `"<unix ms> <out|in> <collection id> <hex>"`, written on the device thread, which also
-//! adds `"<unix ms> audio <container hex> active|idle"` when a device's audio sessions start
-//! or stop (`"<unix ms> audio unavailable <stage>"` when they cannot be watched),
-//! `"<unix ms> held <paths> until <unix ms>"` when the reopen cap holds back the group with
-//! those comma-separated interface paths, `"<unix ms> released <paths>"` when it opens
-//! again and `"<unix ms> open failed <paths>"` when none of a group's HID++ collections
-//! open, and `"<unix ms> discovery <group key> failed, retry at <unix ms>"` or
-//! `"<unix ms> discovery <group key> gave up"` when a group's discovery was cut short.
-//! A refused request is logged as `"<unix ms> refused write <kind> <collection id> <reason>"`;
-//! this line contains no report bytes, paths, or device identity.
-//! Feature records use `feature-set`, `feature-get` and `feature-reply` in place of `out`
-//! and `in`. A feature failure records kind, collection and reason, not the report bytes.
-//! The UI adds `"<unix ms> ui <text>"` lines ([`ui_line`]) and the settings and history
-//! store `"<unix ms> store <text>"` lines when a file cannot be read or written or is set
-//! aside. Tracing only records what the runtime already does, so it adds no device
-//! traffic, and it never fails the app: an unwritable file just means no trace. The current
-//! log rotates to `sends.old.log` at about 1 MiB. If rotation fails, writers stop appending
-//! at the 2 MiB ceiling and periodically check whether they can resume.
-
 use std::collections::BTreeSet;
 use std::env;
 use std::fmt::Write as _;
@@ -44,7 +20,6 @@ const CAP_BYTES: u64 = 1_048_576;
 const RECHECK_BYTES: u64 = 65_536;
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
-/// Enables the troubleshooting log for this process. Only the app entry point calls this.
 pub fn enable() {
     ENABLED.store(true, Ordering::Relaxed);
 }
@@ -64,7 +39,6 @@ fn rotate_for_append(dir: &Path, cap: u64, incoming: u64) {
         return;
     }
 
-    // Never lock the log itself: other processes must remain free to append to it.
     let Ok(guard) = OpenOptions::new()
         .write(true)
         .create(true)
@@ -77,7 +51,6 @@ fn rotate_for_append(dir: &Path, cap: u64, incoming: u64) {
         return;
     }
 
-    // A different writer may have already rotated and opened a new, small log.
     let Ok(meta) = fs::metadata(&current) else {
         return;
     };
@@ -87,8 +60,6 @@ fn rotate_for_append(dir: &Path, cap: u64, incoming: u64) {
     }
     let old = dir.join("sends.old.log");
     if size > 2 * cap {
-        // Stage the bounded archive, but do not replace the previous archive if the
-        // current log cannot be renamed. A failed trim leaves the plain rotation intact.
         let tail = dir.join("sends.old.log.tmp");
         let trimmed = stage_legacy_tail(&current, &tail, size, cap).is_ok();
         if fs::rename(&current, &old).is_ok() && trimmed {
@@ -133,8 +104,6 @@ fn open_log_for_oversized_record(dir: &Path) -> Option<File> {
         .ok()
 }
 
-/// The open trace file: the device thread's, held for the runtime's life, or one opened
-/// for a single [`ui_line`] or [`store_line`].
 pub(crate) struct Trace {
     file: File,
     dir: PathBuf,
@@ -147,7 +116,6 @@ pub(crate) struct Trace {
 }
 
 impl Trace {
-    /// The trace file if logging is enabled and the file can be opened.
     pub(crate) fn open() -> Option<Trace> {
         if !enabled() {
             return None;
@@ -190,13 +158,12 @@ impl Trace {
 
         let len = bytes.len() as u64;
         if len > cap {
-            // Rejected records still advance recovery when logging is paused.
             self.recheck(cap, 0);
             return;
         }
         if len > recheck_bytes {
             rotate_for_append(&self.dir, cap, len);
-            // A record larger than the recheck interval cannot risk a rename during the write.
+
             if let Some(mut file) = open_log_for_oversized_record(&self.dir)
                 && file
                     .metadata()
@@ -214,7 +181,7 @@ impl Trace {
             let _ = self.file.write_all(bytes);
             self.size += len;
         }
-        // Count attempted bytes, including dropped records, so a paused log can recover.
+
         self.written += len;
         if self.written >= recheck_bytes {
             self.recheck(cap, 0);
@@ -228,7 +195,7 @@ impl Trace {
 
     fn refresh(&mut self) {
         self.written = 0;
-        // Reopen even if this call didn't rotate: another writer may have done so.
+
         if let Some(file) = open_log(&self.dir)
             && let Ok(meta) = file.metadata()
         {
@@ -239,14 +206,12 @@ impl Trace {
         }
     }
 
-    /// Appends one frame; write errors are ignored.
     pub(crate) fn record(&mut self, direction: Direction, collection: CollectionId, bytes: &[u8]) {
         let mut text = line(unix_ms(), direction, collection, bytes);
         text.push('\n');
         self.append(text.as_bytes());
     }
 
-    /// Appends only the typed refusal metadata, never the request data.
     pub(crate) fn write_refused(
         &mut self,
         kind: ReportKind,
@@ -275,23 +240,18 @@ impl Trace {
         self.append(text.as_bytes());
     }
 
-    /// Appends an audio activity change of `container`; write errors are ignored.
     pub(crate) fn audio(&mut self, container: &ContainerId, active: bool) {
         let mut text = audio_text(unix_ms(), container, active);
         text.push('\n');
         self.append(text.as_bytes());
     }
 
-    /// Appends that audio activity is not (fully) watched because `stage` failed; write
-    /// errors are ignored.
     pub(crate) fn audio_unavailable(&mut self, stage: &str) {
         let mut text = audio_unavailable_text(unix_ms(), stage);
         text.push('\n');
         self.append(text.as_bytes());
     }
 
-    /// Appends that the reopen cap holds back the group with interface `paths` for
-    /// `release_in` ms more; write errors are ignored.
     pub(crate) fn held(&mut self, paths: &BTreeSet<String>, release_in: u64) {
         let now = unix_ms();
         let mut text = held_text(now, paths, now.saturating_add(release_in));
@@ -299,24 +259,18 @@ impl Trace {
         self.append(text.as_bytes());
     }
 
-    /// Appends that the group with interface `paths`, held back before, was opened; write
-    /// errors are ignored.
     pub(crate) fn released(&mut self, paths: &BTreeSet<String>) {
         let mut text = released_text(unix_ms(), paths);
         text.push('\n');
         self.append(text.as_bytes());
     }
 
-    /// Appends that none of the HID++ collections of the group with interface `paths`
-    /// opened; write errors are ignored.
     pub(crate) fn open_failed(&mut self, paths: &BTreeSet<String>) {
         let mut text = open_failed_text(unix_ms(), paths);
         text.push('\n');
         self.append(text.as_bytes());
     }
 
-    /// Appends that `group`'s discovery registered nothing and is retried `retry_in` ms
-    /// from now, or never (`None`); write errors are ignored.
     pub(crate) fn discovery_failed(&mut self, group: &DeviceKey, retry_in: Option<u64>) {
         let now = unix_ms();
         let retry_at = retry_in.map(|retry_in| now.saturating_add(retry_in));
@@ -332,7 +286,6 @@ impl Trace {
         Some(trace)
     }
 
-    /// A trace appending to `file`.
     #[cfg(test)]
     pub(crate) fn to_file(file: File) -> Trace {
         Trace {
@@ -346,8 +299,6 @@ impl Trace {
     }
 }
 
-/// Appends `"<unix ms> ui <text>"` to the trace file, ignoring errors. Only rare UI events
-/// use this small append, which runs on the calling thread.
 pub fn ui_line(text: &str) {
     if let Some(mut trace) = Trace::open() {
         let mut text = ui_text(unix_ms(), text);
@@ -356,8 +307,6 @@ pub fn ui_line(text: &str) {
     }
 }
 
-/// Appends `"<unix ms> store <text>"` like [`ui_line`]; called from the store's writer
-/// thread, and at startup before any window exists.
 pub(crate) fn store_line(text: &str) {
     if let Some(mut trace) = Trace::open() {
         let mut text = store_text(unix_ms(), text);
@@ -372,20 +321,16 @@ fn unix_ms() -> u64 {
         .map_or(0, |since| since.as_millis() as u64)
 }
 
-/// Which way a traced frame went.
 #[derive(Clone, Copy)]
 pub(crate) enum Direction {
-    /// A write the reactor started.
     Out,
-    /// An input report as read.
+
     In,
     FeatureSet,
     FeatureGet,
     FeatureReply,
 }
 
-/// `"<unix ms> <out|in> <collection id> <hex>"`, the hex in uppercase pairs without
-/// separators.
 fn line(unix_ms: u64, direction: Direction, collection: CollectionId, bytes: &[u8]) -> String {
     let direction = match direction {
         Direction::Out => "out",
@@ -401,44 +346,35 @@ fn line(unix_ms: u64, direction: Direction, collection: CollectionId, bytes: &[u
     text
 }
 
-/// `"<unix ms> ui <text>"`.
 fn ui_text(unix_ms: u64, text: &str) -> String {
     format!("{unix_ms} ui {text}")
 }
 
-/// `"<unix ms> store <text>"`.
 fn store_text(unix_ms: u64, text: &str) -> String {
     format!("{unix_ms} store {text}")
 }
 
-/// `"<unix ms> audio <container hex> active|idle"`.
 fn audio_text(unix_ms: u64, container: &ContainerId, active: bool) -> String {
     let state = if active { "active" } else { "idle" };
     format!("{unix_ms} audio {} {state}", container_hex(container))
 }
 
-/// `"<unix ms> audio unavailable <stage>"`.
 fn audio_unavailable_text(unix_ms: u64, stage: &str) -> String {
     format!("{unix_ms} audio unavailable {stage}")
 }
 
-/// `"<unix ms> held <paths> until <unix ms>"`, the paths separated by commas.
 fn held_text(unix_ms: u64, paths: &BTreeSet<String>, until: u64) -> String {
     format!("{unix_ms} held {} until {until}", joined(paths))
 }
 
-/// `"<unix ms> released <paths>"`, the paths separated by commas.
 fn released_text(unix_ms: u64, paths: &BTreeSet<String>) -> String {
     format!("{unix_ms} released {}", joined(paths))
 }
 
-/// `"<unix ms> open failed <paths>"`, the paths separated by commas.
 fn open_failed_text(unix_ms: u64, paths: &BTreeSet<String>) -> String {
     format!("{unix_ms} open failed {}", joined(paths))
 }
 
-/// `"<unix ms> discovery <group key> failed, retry at <unix ms>"`, or
-/// `"<unix ms> discovery <group key> gave up"` without a retry.
 fn discovery_text(unix_ms: u64, group: &DeviceKey, retry_at: Option<u64>) -> String {
     match retry_at {
         Some(at) => format!("{unix_ms} discovery {} failed, retry at {at}", group.0),
@@ -476,7 +412,6 @@ mod tests {
 
     #[test]
     fn disabled_by_default_writes_nothing() {
-        // No test calls enable(), so the default is independent of test order.
         assert!(!enabled());
         assert!(Trace::open().is_none());
     }
@@ -545,7 +480,7 @@ mod tests {
 
     #[test]
     fn long_lived_trace_moves_to_new_file_after_external_rotation() {
-        const EARLY: &[u8] = b"early line..............\n"; // 25 bytes
+        const EARLY: &[u8] = b"early line..............\n";
         const LATER: &[u8] = b"later line..............\n";
         let dir = TempDir::new("long-lived");
         let current = dir.0.join("sends.log");
@@ -652,7 +587,7 @@ mod tests {
             .open(&current)
             .unwrap();
         let mut trace = Trace::open_with_limits(&dir.0, 100, 50).unwrap();
-        let line = b"logged after recovery...\n"; // 25 bytes
+        let line = b"logged after recovery...\n";
 
         for _ in 0..4 {
             trace.append(line);
@@ -735,7 +670,7 @@ mod tests {
             .open(&current)
             .unwrap();
 
-        let line = b"still writing...........\n"; // 25 bytes
+        let line = b"still writing...........\n";
         trace.append(line);
         trace.append(line);
         trace.append(line);

@@ -1,18 +1,3 @@
-//! The app's files and the background thread that writes them.
-//!
-//! `settings.toml` and `history.tsv` live in `%LOCALAPPDATA%\BatterySight`. Every write
-//! runs on one writer thread: callers only send ([`Store::save_settings`],
-//! [`Store::append_history`], [`Store::run`]), so the UI thread never waits on the disk.
-//! The blocking reads, [`Store::load_settings`] and [`Store::load_history`], happen at
-//! startup before any window exists. A failed write is traced to `sends.log` and
-//! otherwise ignored: the app keeps its in-memory settings, and the next save writes the
-//! whole file again. An existing settings file is never replaced unless it was read and
-//! parsed: otherwise the first save sets it aside as `settings.toml.bad`. History lines are
-//! appended without flushing to disk; the history is rewritten only at startup, to drop
-//! what is older than 30 days or cannot be read (such as a line torn by a crash). A
-//! rewrite that would drop lines that do not parse or are dated in the future first copies
-//! the file to `history.tsv.bad`.
-
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write as _};
@@ -30,20 +15,18 @@ use batterysight_core::settings::Settings;
 use crate::trace;
 
 const SETTINGS: &str = "settings.toml";
-/// A settings file that could not be used, kept for the user to look at.
+
 const SETTINGS_BAD: &str = "settings.toml.bad";
-/// A save in progress, renamed over [`SETTINGS`] once complete.
+
 const SETTINGS_TMP: &str = "settings.toml.tmp";
 const HISTORY: &str = "history.tsv";
-/// A copy of the history taken before a rewrite drops more than old samples.
+
 const HISTORY_BAD: &str = "history.tsv.bad";
-/// A rewrite of the history in progress, renamed over [`HISTORY`] once complete.
+
 const HISTORY_TMP: &str = "history.tsv.tmp";
 
-/// How long [`Store::stop`] waits for queued writes.
 const STOP_WAIT: Duration = Duration::from_secs(1);
-/// Further reads of a settings file that exists but cannot be read (a scanner or backup
-/// tool may hold it briefly at logon), and the pause before each.
+
 const READ_RETRIES: u32 = 4;
 const READ_RETRY_GAP: Duration = Duration::from_millis(100);
 
@@ -54,22 +37,19 @@ enum Job {
 }
 
 pub struct Store {
-    /// Where the files live; `None` (no `%LOCALAPPDATA%`) keeps everything in memory.
     root: Option<PathBuf>,
     jobs: Sender<Job>,
-    /// Closed by the writer once it has drained its queue and is about to exit.
+
     done: Receiver<()>,
-    /// `None` if the thread could not be started; sends are then dropped.
+
     writer: Option<JoinHandle<()>>,
-    /// Set when `settings.toml` may hold settings that were not loaded (unreadable, or
-    /// rejected but not set aside): the next save renames it to `settings.toml.bad` first.
+
     keep_existing: Arc<AtomicBool>,
-    /// Set when `history.tsv` exists but could not be read ([`Store::load_history`]).
+
     history_unread: AtomicBool,
 }
 
 impl Store {
-    /// Starts the writer for `%LOCALAPPDATA%\BatterySight`.
     pub fn start() -> Store {
         let root = env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("BatterySight"));
         Store::start_in(root)
@@ -98,12 +78,6 @@ impl Store {
         }
     }
 
-    /// The saved settings, or defaults when there are none or they cannot be used. A file
-    /// that does not parse is renamed to `settings.toml.bad` (replacing an older one); one
-    /// that cannot be read or renamed is set aside by the first save instead, so no save
-    /// ever replaces settings that were not loaded. Blocks on the disk (up to about
-    /// 0.5 s while the file is held by another program): call it once at startup, before
-    /// any window exists.
     pub fn load_settings(&self) -> Settings {
         let Some(root) = &self.root else {
             return Settings::default();
@@ -119,7 +93,6 @@ impl Store {
             }
         };
         let reason = match std::str::from_utf8(&bytes) {
-            // Notepad may add a byte order mark.
             Ok(text) => match Settings::from_toml(text.trim_start_matches('\u{FEFF}')) {
                 Ok(settings) => return settings,
                 Err(e) => e.to_string(),
@@ -134,37 +107,22 @@ impl Store {
         Settings::default()
     }
 
-    /// Whether a save would replace only settings that were loaded (or none): false while
-    /// `settings.toml` holds settings that could not be read or set aside, until a save has
-    /// set it aside. Automatic saves wait for this; a user's own change does not.
     pub fn settings_loaded(&self) -> bool {
         !self.keep_existing.load(Ordering::Relaxed)
     }
 
-    /// Queues writing `settings` to `settings.toml` (temp file, then rename); when several
-    /// saves queue up between two [`Store::run`] jobs, only the latest is written.
     pub fn save_settings(&self, settings: Settings) {
         let _ = self.jobs.send(Job::Save(settings));
     }
 
-    /// Queues appending `line` and a line break to `history.tsv`. `line` holds no line break.
     pub fn append_history(&self, line: String) {
         let _ = self.jobs.send(Job::Append(line));
     }
 
-    /// Whether [`Store::load_history`] read the history: true when there is no file, false
-    /// when one exists but could not be read (its empty result then says nothing about which
-    /// devices have history).
     pub fn history_loaded(&self) -> bool {
         !self.history_unread.load(Ordering::Relaxed)
     }
 
-    /// The samples of `history.tsv` from the 30 days before `now_unix_ms` (and up to a day
-    /// after it), in file order; lines that do not parse (torn by a crash, for one) are
-    /// skipped. If the file holds anything else, the writer rewrites it without that before
-    /// any later append. Empty when there is no file or it cannot be read (then it is left
-    /// as it is). Blocks on the disk like [`Store::load_settings`]: call it once at startup,
-    /// before any window exists.
     pub fn load_history(&self, now_unix_ms: u64) -> Vec<Sample> {
         let Some(root) = &self.root else {
             return Vec::new();
@@ -187,22 +145,16 @@ impl Store {
         parsed.samples
     }
 
-    /// Queues `job` (other blocking work, such as a registry write) on the writer thread.
-    /// Everything queued before it, saves and appends included, is done before it runs. A
-    /// job that panics is traced and the writer goes on (in a build with `panic = "abort"`
-    /// the panic still ends the process).
     pub fn run(&self, job: Box<dyn FnOnce() + Send>) {
         let _ = self.jobs.send(Job::Run(job));
     }
 
-    /// Finishes the queued work, waiting at most 1 s; past that the writer is left to
-    /// finish on its own.
     pub fn stop(self) {
         let Store {
             jobs, done, writer, ..
         } = self;
         drop(jobs);
-        // The writer closes `done` only after its last write.
+
         if done.recv_timeout(STOP_WAIT) == Err(mpsc::RecvTimeoutError::Disconnected)
             && let Some(writer) = writer
         {
@@ -211,7 +163,6 @@ impl Store {
     }
 }
 
-/// `fs::read`, retried [`READ_RETRIES`] times while the file exists but cannot be read.
 fn read_retrying(path: &Path) -> io::Result<Vec<u8>> {
     let mut retries = 0;
     loop {
@@ -225,16 +176,12 @@ fn read_retrying(path: &Path) -> io::Result<Vec<u8>> {
     }
 }
 
-/// Writes not yet done: the latest settings and the lines to append.
 #[derive(Default)]
 struct Pending {
     settings: Option<Settings>,
     lines: String,
 }
 
-/// Runs jobs until every [`Store`] sender is gone. Saves and appends are coalesced up to
-/// the next run job or the end of what is queued: the latest settings are written once,
-/// the lines appended in one write.
 fn write_loop(root: Option<&Path>, keep_existing: &AtomicBool, queue: &Receiver<Job>) {
     let mut pending = Pending::default();
     while let Ok(first) = queue.recv() {
@@ -274,10 +221,6 @@ fn flush(root: Option<&Path>, keep_existing: &AtomicBool, pending: &mut Pending)
     }
 }
 
-/// Writes `settings.toml.tmp`, flushes it to disk and renames it over `settings.toml`, so
-/// the file is always either the old or the new settings. A file flagged by
-/// `keep_existing` is first renamed to `settings.toml.bad`; if that fails nothing is
-/// written, and the next save tries again.
 fn save(root: &Path, settings: &Settings, keep_existing: &AtomicBool) -> io::Result<()> {
     fs::create_dir_all(root)?;
     let path = root.join(SETTINGS);
@@ -294,8 +237,6 @@ fn save(root: &Path, settings: &Settings, keep_existing: &AtomicBool) -> io::Res
     )
 }
 
-/// Writes `bytes` to `tmp`, flushes it to disk and renames it over `path`, so `path` holds
-/// either its old or its new content.
 fn replace(path: &Path, tmp: &Path, bytes: &[u8]) -> io::Result<()> {
     let result = write_synced(tmp, bytes).and_then(|()| fs::rename(tmp, path));
     if result.is_err() {
@@ -304,7 +245,6 @@ fn replace(path: &Path, tmp: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
-/// Creates or truncates `path`, writes `bytes` and flushes them to disk.
 fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = File::create(path)?;
     file.write_all(bytes)?;
@@ -320,11 +260,6 @@ fn append(root: &Path, text: &str) -> io::Result<()> {
         .write_all(text.as_bytes())
 }
 
-/// Rewrites `history.tsv` with only its samples kept by [`history::read`] at
-/// `now_unix_ms` (read again here, on the writer thread), if it holds anything else. If
-/// that drops lines that do not parse or are dated in the future, the file is first copied
-/// to `history.tsv.bad` (replacing an older copy). A failure is traced; the file is then
-/// left as it is.
 fn prune_history(root: &Path, now_unix_ms: u64) {
     let path = root.join(HISTORY);
     let result = fs::read(&path).and_then(|bytes| {
@@ -360,7 +295,6 @@ mod tests {
 
     use super::*;
 
-    /// A fresh empty directory under the system temp dir, removed on drop.
     struct TempDir(PathBuf);
 
     impl TempDir {
@@ -416,7 +350,7 @@ mod tests {
             let store = open(&dir);
 
             assert_eq!(store.load_settings(), Settings::default());
-            // Set aside: a save no longer replaces anything unread.
+
             assert!(store.settings_loaded());
             store.stop();
             assert!(!file.exists());
@@ -439,7 +373,6 @@ mod tests {
         store.stop();
         assert!(dir.path().join("settings.toml").exists());
 
-        // The second save replaces an existing file.
         let store = open(&dir);
         settings.set_threshold(&DeviceKey("logi:0ABA:255".into()), Threshold::Off);
         store.save_settings(settings.clone());
@@ -450,13 +383,11 @@ mod tests {
         assert!(!dir.path().join("settings.toml.tmp").exists());
         assert!(!dir.path().join("settings.toml.bad").exists());
 
-        // A later start reads it back.
         let store = open(&dir);
         assert_eq!(store.load_settings(), settings);
         store.stop();
     }
 
-    /// `path` opened for reading with only `share` access allowed to others.
     fn hold(path: &Path, share: u32) -> fs::File {
         fs::OpenOptions::new()
             .read(true)
@@ -473,10 +404,9 @@ mod tests {
         fs::write(&file, original).unwrap();
         let store = open(&dir);
 
-        // Another program holds the file without sharing it: it cannot be read.
         let held = hold(&file, 0);
         assert_eq!(store.load_settings(), Settings::default());
-        // Not loaded: only a user's own change may set the file aside.
+
         assert!(!store.settings_loaded());
         drop(held);
         let saved = Settings {
@@ -502,7 +432,6 @@ mod tests {
         fs::write(&file, garbage).unwrap();
         let store = open(&dir);
 
-        // Readable, but not renamable while held without delete sharing.
         let held = hold(&file, FILE_SHARE_READ.0);
         assert_eq!(store.load_settings(), Settings::default());
         assert!(!store.settings_loaded());
@@ -523,7 +452,7 @@ mod tests {
     fn writes_queued_before_a_job_are_done_before_it_runs() {
         let dir = TempDir::new();
         let store = open(&dir);
-        // Holds the writer so the next jobs queue up behind it.
+
         let (release, wait) = mpsc::channel::<()>();
         store.run(Box::new(move || {
             let _ = wait.recv_timeout(Duration::from_secs(5));
@@ -632,7 +561,6 @@ mod tests {
         store.stop();
     }
 
-    /// 2026-11-24 00:00 UTC.
     const NOW: u64 = 1_795_478_400_000;
 
     fn sample(at: u64, percent: u8) -> Sample {
@@ -667,7 +595,7 @@ mod tests {
         );
         fs::write(&file, &text).unwrap();
         let store = open(&dir);
-        // Hold the writer: the file is not rewritten by the load itself.
+
         let (release, wait) = mpsc::channel::<()>();
         store.run(Box::new(move || {
             let _ = wait.recv_timeout(Duration::from_secs(5));
@@ -675,7 +603,7 @@ mod tests {
 
         assert_eq!(store.load_history(NOW), [first.clone(), second.clone()]);
         assert_eq!(fs::read_to_string(&file).unwrap(), text);
-        // Appends queued after the load follow the pruned lines.
+
         let third = sample(NOW, 78);
         store.append_history(third.to_line());
         drop(release);
@@ -724,7 +652,7 @@ mod tests {
     fn future_history_is_set_aside_before_the_prune() {
         let dir = TempDir::new();
         let file = dir.path().join("history.tsv");
-        // Within a day ahead is kept (a clock corrected back a little).
+
         let ahead = sample(NOW + 60 * 60 * 1000, 80);
         let future = sample(NOW + 2 * 24 * 60 * 60 * 1000, 70);
         let text = lines(&[&ahead, &future]);
@@ -765,7 +693,7 @@ mod tests {
         let dir = TempDir::new();
         let store = open(&dir);
         assert!(store.load_history(NOW).is_empty());
-        // No file: nothing to miss.
+
         assert!(store.history_loaded());
         store.stop();
         assert!(!dir.path().join("history.tsv").exists());

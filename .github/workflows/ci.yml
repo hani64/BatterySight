@@ -34,11 +34,6 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
-      # Internal docs link private items on purpose (no crate is published).
-      - name: Docs
-        run: cargo doc --workspace --no-deps --locked
-        env:
-          RUSTDOCFLAGS: -D warnings -A rustdoc::private_intra_doc_links
 
   policy:
     runs-on: ubuntu-latest
@@ -53,6 +48,11 @@ jobs:
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check bans sources
+      - name: Docs and no-comments policy
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -m pip install --disable-pip-version-check --target "$RUNNER_TEMP/docs-deps" --require-hashes --only-binary=:all: --no-deps -r .github/scripts/requirements.txt
+          PYTHONPATH="$RUNNER_TEMP/docs-deps" python3 .github/scripts/check_docs_policy.py
       - name: No personal paths in tracked files
         if: ${{ !cancelled() }}
         run: |

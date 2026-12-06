@@ -33,6 +33,10 @@ Nothing reads what is typed or how the mouse moves; activity detection, where ne
 
 The widget sits inside the taskbar; where it cannot, the app uses tray icons. No floating overlay.
 
+### Centralized docs, no code comments
+
+All architecture notes, protocol references, catalog rules, and `unsafe` soundness invariants live in [`docs/`](docs/README.md) rather than inline comments. Source code (`crates/**/*.rs`, `crates/core/catalog/*.toml`, `crates/app/batterysight.rc`, `assets/**/*.py`, `.github/scripts/*.py`) carries zero comments (`//`, `///`, `//!`, `/* ... */`, `#[doc = ...]`, TOML `#`, Python `#`/docstrings). References point from `docs/` to code by file path and symbol name, and CI enforces both the zero-comment rule and doc link/module/`unsafe` coverage via `.github/scripts/check_docs_policy.py`.
+
 ## Adding or fixing a device
 
 Start with `batterysight --list`: a device it lists with a level is already supported. Otherwise run `batterysight --dump > dump.txt` and find the device's VID:PID and its vendor-defined collections (usage pages `FF00` and up); [Device report tools](#device-report-tools) explains both tools.
@@ -44,29 +48,29 @@ When a sibling model from the same vendor already works, the new one usually nee
 1. Add its PID to the sibling's `pids` if it is the same device under another id, or add a `[[device]]` entry modelled on the sibling: same `engine`, the `send`/`receive` collection selectors and engine settings adjusted to your dump.
 2. Set `status` and `source` (table below).
 
-The SteelSeries Arctis Nova 7 entry, from [`steelseries.toml`](crates/core/catalog/steelseries.toml); a new model on the same protocol copies its shape:
+The SteelSeries Arctis Nova 7 entry, from [`steelseries.toml`](crates/core/catalog/steelseries.toml); a new model on the same protocol copies its shape (see [`docs/catalog.md`](docs/catalog.md) for every field):
 
 ```toml
 [[device]]
-name = "SteelSeries Arctis Nova 7 family"     # the name the app shows
-vid = 0x1038                                  # from --dump
-pids = [0x2202, 0x2206, 0x220A, 0x223A, 0x227A, 0x22A4]  # USB product ids
-kind = "headset"                              # mouse, keyboard, headset, speaker, controller or other
+name = "SteelSeries Arctis Nova 7 family"
+vid = 0x1038
+pids = [0x2202, 0x2206, 0x220A, 0x223A, 0x227A, 0x22A4]
+kind = "headset"
 engine = "steelseries"
-status = "source-verified"                    # see "Status and source"
+status = "source-verified"
 source = "HeadsetControl steelseries_arctis_nova_7/7p.hpp (PIDs, 0–4, command); Linux hid-steelseries-arctis.c (quarter steps, if 3/5); Linux-Arctis-Manager nova_7.yaml (event selector)"
-receive = { usage_page = 0xFF00, usage = 1, interface = 5 }              # the collection that reports the battery
-send = { usage_page = 0xFFC0, usage = 1, interface = 3, output_len = 65 } # the collection BatterySight writes to
-steelseries = "nova7-steps"                   # engine setting
+receive = { usage_page = 0xFF00, usage = 1, interface = 5 }
+send = { usage_page = 0xFFC0, usage = 1, interface = 3, output_len = 65 }
+steelseries = "nova7-steps"
 ```
 
-Logitech HID++ devices need no entry: the HID++ family covers them. Add one only for a better name, a wireless id (`wpids`) or quirks; the comment at the top of [`logitech.toml`](crates/core/catalog/logitech.toml) explains the ids. A mouse on a receiver is matched by the wireless id the receiver reports for its slot (the PRO X Superlight entry, `source` shortened):
+Logitech HID++ devices need no entry: the HID++ family covers them. Add one only for a better name, a wireless id (`wpids`) or quirks; [`docs/catalog.md`](docs/catalog.md) explains the ids and per-vendor rules. A mouse on a receiver is matched by the wireless id the receiver reports for its slot (the PRO X Superlight entry, `source` shortened):
 
 ```toml
 [[device]]
 name = "PRO X Superlight"
 vid = 0x046D
-wpids = [0x4093]         # wireless id, not the receiver's USB id
+wpids = [0x4093]
 kind = "mouse"
 engine = "hidpp"
 status = "hardware-tested"
@@ -115,10 +119,10 @@ CI runs these on Windows; run them before pushing:
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-cargo doc --workspace --no-deps --locked
+python .github/scripts/check_docs_policy.py
 ```
 
-CI runs `cargo doc` with `RUSTDOCFLAGS="-D warnings -A rustdoc::private_intra_doc_links"`; in PowerShell set `$env:RUSTDOCFLAGS` to that value first. With [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) installed, `cargo deny check bans sources advisories` runs the dependency checks too. The toolchain is pinned in `rust-toolchain.toml`.
+With [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) installed, `cargo deny check bans sources advisories` runs the dependency checks too. Install the docs-policy script's Markdown parser with `pip install --require-hashes --only-binary=:all: --no-deps -r .github/scripts/requirements.txt`. The toolchain is pinned in `rust-toolchain.toml`.
 
 ## Building
 

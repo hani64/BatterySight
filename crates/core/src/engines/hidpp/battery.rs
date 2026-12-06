@@ -1,10 +1,7 @@
-//! Decoders turning HID++ battery replies and notifications into readings.
-
 use crate::model::{Charge, CoarseLevel, Level};
 
 use super::curves::{self, ChargeTrack, VoltageCurve};
 
-/// One decoded battery report.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reading {
     pub level: Option<Level>,
@@ -13,7 +10,6 @@ pub struct Reading {
     pub online: bool,
 }
 
-/// Returned when the payload is too short to decode.
 const NO_READING: Reading = Reading {
     level: None,
     millivolts: None,
@@ -30,8 +26,6 @@ fn online(level: Option<Level>, millivolts: Option<u16>, charge: Charge) -> Read
     }
 }
 
-/// Coarse level from a bit field where bit3 Full, bit2 Good, bit1 Low, bit0 Critical;
-/// the highest set bit wins.
 fn coarse_from_bits(bits: u8) -> Option<Level> {
     let coarse = if bits & 0x08 != 0 {
         CoarseLevel::Full
@@ -47,9 +41,6 @@ fn coarse_from_bits(bits: u8) -> Option<Level> {
     Some(Level::Coarse(coarse))
 }
 
-/// Feature 0x1000 (battery level status): `p[0]` percent, `p[2]` status.
-/// A percent above 100 is out of spec and yields no level.
-// Source: Linux kernel hid-logitech-hidpp `hidpp20_batterylevel_map_status_capacity` (facts only).
 pub fn decode_1000(p: &[u8]) -> Reading {
     let &[pct, _, status, ..] = p else {
         return NO_READING;
@@ -70,8 +61,6 @@ pub fn decode_1000(p: &[u8]) -> Reading {
     online(level, None, charge)
 }
 
-/// Feature 0x1001 (battery voltage): big-endian mV in `p[0..2]`, flags in `p[2]`.
-// Source: Linux kernel hid-logitech-hidpp `hidpp20_battery_map_status_voltage` (facts only).
 pub fn decode_1001(p: &[u8]) -> Reading {
     let &[hi, lo, flags, ..] = p else {
         return NO_READING;
@@ -91,10 +80,6 @@ pub fn decode_1001(p: &[u8]) -> Reading {
     online(Some(level), Some(mv), charge)
 }
 
-/// Feature 0x1004 (unified battery): `p[0]` state of charge, `p[1]` coarse level bits,
-/// `p[2]` charging status.
-// Source: Linux kernel hid-logitech-hidpp `hidpp20_unifiedbattery_map_status` and
-// `hidpp20_unifiedbattery_map_level` (facts only).
 pub fn decode_1004(p: &[u8]) -> Reading {
     let &[soc, bits, status, ..] = p else {
         return NO_READING;
@@ -113,10 +98,6 @@ pub fn decode_1004(p: &[u8]) -> Reading {
     online(level, None, charge)
 }
 
-/// Feature 0x1F20 (ADC measurement): big-endian mV in `p[0..2]`, flags in `p[2]`.
-/// Flags other than 0x01/0x03/0x07 mean the headset is off or out of range, which ends the
-/// charge `track` follows.
-// Source: Linux kernel hid-logitech-hidpp `hidpp20_map_adc_measurement_1f20` (facts only).
 pub fn decode_1f20(p: &[u8], curve: VoltageCurve, track: &mut ChargeTrack) -> Reading {
     let &[hi, lo, flags, ..] = p else {
         return NO_READING;
@@ -138,12 +119,6 @@ pub fn decode_1f20(p: &[u8], curve: VoltageCurve, track: &mut ChargeTrack) -> Re
     )
 }
 
-/// HID++ 1.0 register 0x0D (battery mileage): `p[0]` percent, status in `p[2] >> 6`.
-/// Takes `frame[4..]` for a register reply and `frame[3..]` for a notification.
-/// A percent above 100 is out of spec and yields no level.
-// Source: Linux kernel hid-logitech-hidpp `hidpp10_battery_mileage_map_status` (facts only);
-// Solaar `hidpp10.parse_battery_status` (status `p[2] & 0xF0`: 0x30/0x50/0x90 agree).
-// [UNVERIFIED] kernel/Solaar disagree on 0x0D notification offset; following Solaar
 pub fn decode_reg_0d(p: &[u8]) -> Reading {
     let &[pct, _, status, ..] = p else {
         return NO_READING;
@@ -157,10 +132,6 @@ pub fn decode_reg_0d(p: &[u8]) -> Reading {
     online((pct <= 100).then_some(Level::Percent(pct)), None, charge)
 }
 
-/// HID++ 1.0 register 0x07 (battery status): `p[0]` level 1..=7, `p[1]` status.
-/// Takes `frame[4..]` for a register reply and `frame[3..]` for a notification.
-// Source: Linux kernel hid-logitech-hidpp `hidpp10_battery_status_map_level` and
-// `hidpp10_battery_status_map_status` (facts only).
 pub fn decode_reg_07(p: &[u8]) -> Reading {
     let &[raw_level, status, ..] = p else {
         return NO_READING;
@@ -326,8 +297,6 @@ mod tests {
 
     #[test]
     fn adc_zero_payload_means_offline() {
-        // What the PRO X Wireless dongle broadcasts when the headset is switched off (owner
-        // capture 2026-11-23): 0 mV, flags 0x00.
         let r = adc(&[0x00, 0x00, 0x00], VoltageCurve::ProXWirelessGhub);
         assert!(!r.online);
         assert_eq!(r.level, None);

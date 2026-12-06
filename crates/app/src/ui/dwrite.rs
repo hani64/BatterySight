@@ -1,16 +1,3 @@
-//! Text by DirectWrite, drawn by Direct2D into a painter's DIB (`render`): grayscale
-//! antialiasing with DirectWrite's gamma and contrast, and correct premultiplied alpha, so
-//! it is smooth on any taskbar and on any monitor (no subpixel order to get wrong).
-//!
-//! The factories, the system font collection and a software render target are made once
-//! per thread ([`init`]: on the UI thread at start, before any widget shares Explorer's
-//! input queue, with a little text drawn so fonts and rasteriser load then, as loading them
-//! may read from disk) and released by [`shutdown`]. A paint makes only its text formats,
-//! layouts and brush, and binds the target to the painter's DC: all in-process, nothing
-//! waits on another thread. Should a paint fail, GDI draws it; a lost render target is
-//! made again for the next paint, any other failure turns DirectWrite off for the rest of
-//! the session (traced once).
-
 use std::cell::RefCell;
 
 use batterysight_win::trace::ui_line;
@@ -45,40 +32,34 @@ thread_local! {
 enum State {
     Untried,
     Ready(Engine),
-    /// Failed, or shut down: GDI draws.
+
     Off,
 }
 
-/// Direct2D and DirectWrite, for one thread.
 pub struct Engine {
     dwrite: IDWriteFactory,
     fonts: IDWriteFontCollection,
     target: ID2D1DCRenderTarget,
-    /// Round caps and joins: solid, dashed (sleep), and optional dotted (inferred charge).
+
     solid: ID2D1StrokeStyle,
     dashed: ID2D1StrokeStyle,
     dotted: Option<ID2D1StrokeStyle>,
 }
 
-/// How a [`Stroke`] is drawn.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum StrokeKind {
-    /// Observed readings: full-opacity solid line.
     Solid,
-    /// Sleep bridge: half-opacity dashed line.
+
     Dashed,
-    /// Unobserved rising gap (likely charging): half-opacity dotted line.
+
     Dotted,
 }
 
-/// A line to stroke through `points` (pixels); one point alone is a dot.
 pub struct Stroke {
     pub points: Vec<(f32, f32)>,
     pub kind: StrokeKind,
 }
 
-/// A font: the first of `faces` the system has (else the last), `size` px per em, `weight`
-/// as GDI's `FW_*`.
 #[derive(Clone, Copy)]
 pub struct FontSpec {
     pub faces: &'static [PCWSTR],
@@ -86,11 +67,8 @@ pub struct FontSpec {
     pub weight: i32,
 }
 
-/// Text formats for [`FontSpec`]s, by index.
 pub struct Fonts(Vec<IDWriteTextFormat>);
 
-/// A text to draw: in font `font`, at (`x`, `y`) in a box of `size` (as measured), in
-/// `rgb` at `opacity`.
 pub struct Run<'a> {
     pub font: usize,
     pub text: &'a [u16],
@@ -101,15 +79,11 @@ pub struct Run<'a> {
     pub opacity: u8,
 }
 
-/// The card's opaque background: a 1 px `border` around `inside`.
 pub struct Fill {
     pub border: [u8; 3],
     pub inside: [u8; 3],
 }
 
-/// Makes this thread's engine, if not tried yet, and draws a little with it, so its fonts
-/// and rasteriser load now (before any widget exists, on the UI thread) rather than in the
-/// first paint.
 pub fn init() {
     let untried = ENGINE.with_borrow(|s| matches!(s, State::Untried));
     if untried {
@@ -124,13 +98,10 @@ pub fn init() {
     }
 }
 
-/// Releases this thread's engine; GDI draws from now on.
 pub fn shutdown() {
     ENGINE.set(State::Off);
 }
 
-/// Runs `f` with this thread's engine (made first if need be). `None` while DirectWrite is
-/// off or when `f` gives up or fails ([`failed`]).
 pub fn with<R>(f: impl FnOnce(&Engine) -> Result<Option<R>>) -> Option<R> {
     init();
     let result = ENGINE.with_borrow(|s| match s {
@@ -143,8 +114,6 @@ pub fn with<R>(f: impl FnOnce(&Engine) -> Result<Option<R>>) -> Option<R> {
     })
 }
 
-/// A paint failed with `e` (GDI draws it): a lost render target is rebuilt for the next
-/// paint; any other error turns DirectWrite off for the session.
 fn failed(e: &windows::core::Error) {
     if e.code() == D2DERR_RECREATE_TARGET {
         ENGINE.set(State::Untried);
@@ -166,13 +135,13 @@ impl Engine {
                 format: DXGI_FORMAT_B8G8R8A8_UNORM,
                 alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
             },
-            // Pixels, not DIPs: the painter's sizes already follow the DPI.
+
             dpiX: 96.0,
             dpiY: 96.0,
             usage: D2D1_RENDER_TARGET_USAGE_NONE,
             minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
         };
-        // SAFETY: plain factory calls; `props` and `fonts` outlive the calls that read them.
+
         unsafe {
             let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
@@ -193,7 +162,7 @@ impl Engine {
             };
             let solid = factory.CreateStrokeStyle(&style(D2D1_DASH_STYLE_SOLID), None)?;
             let dashed = factory.CreateStrokeStyle(&style(D2D1_DASH_STYLE_DASH), None)?;
-            // Chart-only style: never disable Direct2D/DirectWrite for other callers if it fails.
+
             let dotted = factory
                 .CreateStrokeStyle(&style(D2D1_DASH_STYLE_DOT), None)
                 .ok();
@@ -208,12 +177,11 @@ impl Engine {
         }
     }
 
-    /// Text formats for `specs`, in their order.
     pub fn fonts(&self, specs: &[FontSpec]) -> Result<Fonts> {
         let mut formats = Vec::with_capacity(specs.len());
         for spec in specs {
             let face = self.face(spec.faces)?;
-            // SAFETY: `face` and the locale are NUL-terminated strings alive for the call.
+
             let format = unsafe {
                 self.dwrite.CreateTextFormat(
                     face,
@@ -225,20 +193,18 @@ impl Engine {
                     w!("en-us"),
                 )?
             };
-            // One line, however narrow the box drawn into.
-            // SAFETY: plain call on a live format.
+
             unsafe { format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)? };
             formats.push(format);
         }
         Ok(Fonts(formats))
     }
 
-    /// The first of `faces` the system has, else the last.
     fn face(&self, faces: &[PCWSTR]) -> Result<PCWSTR> {
         for &face in faces {
             let mut index = 0;
             let mut exists = BOOL(0);
-            // SAFETY: `face` is NUL-terminated; `index` and `exists` outlive the call.
+
             unsafe { self.fonts.FindFamilyName(face, &mut index, &mut exists)? };
             if exists.as_bool() {
                 return Ok(face);
@@ -250,10 +216,9 @@ impl Engine {
             .ok_or_else(windows::core::Error::empty)
     }
 
-    /// The box `text` takes in font `font` of `fonts`: whole pixels, rounded up.
     pub fn measure(&self, fonts: &Fonts, font: usize, text: &[u16]) -> Result<SIZE> {
         let mut m = DWRITE_TEXT_METRICS::default();
-        // SAFETY: `text` and `m` outlive the calls.
+
         unsafe {
             let layout =
                 self.dwrite
@@ -266,8 +231,6 @@ impl Engine {
         })
     }
 
-    /// Draws `runs` into the `size` DIB selected in `dc`: over `fill` (opaque), or over a
-    /// transparent background.
     pub fn draw(
         &self,
         dc: HDC,
@@ -283,8 +246,7 @@ impl Engine {
             bottom: size.cy,
         };
         let t = &self.target;
-        // SAFETY: `dc` holds a live DIB of `size`; every pointer outlives the call that
-        // reads it; drawing ends (EndDraw) on every path once it has begun.
+
         unsafe {
             t.BindDC(dc, &whole)?;
             let brush = t.CreateSolidColorBrush(&color([0; 3], 0), None)?;
@@ -324,9 +286,6 @@ impl Engine {
         }
     }
 
-    /// Strokes `strokes` in `rgb` (dashed ones at half opacity), `width` px wide with round
-    /// caps and joins, antialiased, over what `dc` already holds in `bounds`; point
-    /// coordinates are relative to `bounds`, and nothing is drawn outside it.
     pub fn stroke(
         &self,
         dc: HDC,
@@ -337,8 +296,7 @@ impl Engine {
     ) -> Result<()> {
         let t = &self.target;
         let point = |&(x, y): &(f32, f32)| Vector2 { X: x, Y: y };
-        // SAFETY: `dc` is live and holds `bounds`; every pointer outlives the call that
-        // reads it; drawing ends (EndDraw) on every path once it has begun.
+
         unsafe {
             t.BindDC(dc, &bounds)?;
             let solid = t.CreateSolidColorBrush(&color(rgb, 255), None)?;
@@ -402,12 +360,11 @@ mod tests {
 
     #[test]
     fn a_lost_target_is_rebuilt_other_errors_switch_off() {
-        // This test's thread only.
         init();
         assert_eq!(state(), "ready");
         failed(&windows::core::Error::from_hresult(D2DERR_RECREATE_TARGET));
         assert_eq!(state(), "untried");
-        // The next paint rebuilds it.
+
         assert!(with(|_| Ok(Some(()))).is_some());
         assert_eq!(state(), "ready");
         failed(&windows::core::Error::from_hresult(E_FAIL));

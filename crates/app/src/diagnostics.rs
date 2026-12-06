@@ -1,7 +1,3 @@
-//! `batterysight --dump` and `--capture`: local contributor diagnostics. They run before
-//! the single-instance check, so they work while BatterySight is running, and they start
-//! no store, trace or audio watching.
-
 use std::ffi::OsString;
 use std::io::{self, Write as _};
 
@@ -16,8 +12,6 @@ pub enum Command {
     Capture { vid: u16, pid: u16, minutes: u8 },
 }
 
-/// The diagnostics command the arguments ask for, or the usage error; `None` when the
-/// first argument is neither `--dump` nor `--capture`.
 pub fn command(args: &[OsString]) -> Option<Result<Command, String>> {
     let usage = |problem: &str| Err(format!("batterysight: {problem}\n{USAGE}"));
     let first = args.first()?;
@@ -48,8 +42,6 @@ pub fn command(args: &[OsString]) -> Option<Result<Command, String>> {
     })
 }
 
-/// Runs the command and returns the process exit code: 0 on success, 1 when it failed,
-/// 2 for a usage error.
 pub fn run(command: Result<Command, String>) -> i32 {
     let mut console = io::stderr().lock();
     let result = match command {

@@ -34,8 +34,12 @@ reviews:
         a replay test (hidpp_replay.rs or vendor_replay.rs).
     - path: "crates/{win,app}/src/**"
       instructions: >-
-        Check handle and COM lifetimes and unsafe blocks; no blocking work on the UI thread;
-        no network access.
+        Check handle and COM lifetimes and unsafe blocks against docs/safety.md; no blocking
+        work on the UI thread; no network access; zero inline comments.
+    - path: "docs/**"
+      instructions: >-
+        Keep centralized docs aligned with the referenced file paths, symbol names, and
+        unsafe invariants in the code.
   pre_merge_checks:
     title:
       mode: warning
@@ -81,3 +85,4 @@ knowledge_base:
     # AGENTS.md is read automatically; CONTRIBUTING.md holds the full rules.
     filePatterns:
       - "CONTRIBUTING.md"
+      - "docs/README.md"

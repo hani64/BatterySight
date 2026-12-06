@@ -1,19 +1,14 @@
-//! Millivolt-to-percent curves for devices that only report battery voltage.
-
 use crate::model::Charge;
 
-/// A named voltage curve: a discharge table, and for some devices a charging table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VoltageCurve {
-    /// Generic Li-ion curve used for feature 0x1001.
     SolaarLiIon,
-    /// Default for feature 0x1F20 headsets.
+
     HeadsetControlG633,
-    /// Logitech PRO X Wireless headset.
+
     ProXWirelessGhub,
 }
 
-// Source: Solaar `hidpp20.py` `estimate_battery_level_percentage` (GPLv2+).
 const SOLAAR_LIION: &[(u16, u8)] = &[
     (4186, 100),
     (4067, 90),
@@ -30,7 +25,6 @@ const SOLAAR_LIION: &[(u16, u8)] = &[
     (3500, 0),
 ];
 
-// Source: HeadsetControl `logitech_calibrations.hpp` `LOGITECH_G633` (GPLv3).
 const HEADSETCONTROL_G633: &[(u16, u8)] = &[
     (4100, 100),
     (3950, 80),
@@ -42,8 +36,6 @@ const HEADSETCONTROL_G633: &[(u16, u8)] = &[
     (3150, 0),
 ];
 
-// Source: G HUB `pro_headset/pro_x_wireless_headset_battery.xml` discharge curve, matched
-// against G HUB 2026.7.
 const PRO_X_WIRELESS_GHUB: &[(u16, u8)] = &[
     (4102, 100),
     (4046, 95),
@@ -68,22 +60,15 @@ const PRO_X_WIRELESS_GHUB: &[(u16, u8)] = &[
     (3293, 0),
 ];
 
-/// A G HUB charging model: SoC while the voltage rises under constant current, then while it
-/// falls from its peak under constant voltage (topping). SoC is in hundredths of a percent.
 struct ChargingCurve {
-    /// (mV, SoC) by ascending millivolts; a voltage may repeat with rising SoC.
     ascending: &'static [(u16, u16)],
-    /// (mV, SoC) by rising SoC; the voltage falls with noise.
+
     descending: &'static [(u16, u16)],
-    /// A charge whose peak reached this voltage and then fell by `topping_fall_mv` is topping.
+
     peak_region_mv: u16,
     topping_fall_mv: u16,
 }
 
-// Source: G HUB `pro_headset/pro_x_wireless_headset_battery.xml`
-// `<charging format="charging_topping">`, every point; volts scaled by 1000, SoC by 100 and
-// floored. The peak region starts 20 mV below the ascending table's top (4.275 V); a 10 mV fall
-// keeps reading noise near the peak from switching branches (about 5 points apart there).
 const PRO_X_WIRELESS_GHUB_CHARGING: ChargingCurve = ChargingCurve {
     ascending: PRO_X_WIRELESS_GHUB_ASCENDING,
     descending: PRO_X_WIRELESS_GHUB_DESCENDING,
@@ -479,7 +464,6 @@ impl VoltageCurve {
     }
 }
 
-/// Battery percent for `mv` on `curve`: linear between the bracketing points, truncated.
 pub fn percent(curve: VoltageCurve, mv: u16) -> u8 {
     let points = curve.points();
     let (top_mv, top_pct) = points[0];
@@ -497,7 +481,6 @@ pub fn percent(curve: VoltageCurve, mv: u16) -> u8 {
     0
 }
 
-/// The curve a catalog quirk names, e.g. `"pro-x-wireless-ghub"`.
 pub fn curve_by_name(name: &str) -> Option<VoltageCurve> {
     match name {
         "pro-x-wireless-ghub" => Some(VoltageCurve::ProXWirelessGhub),
@@ -506,8 +489,6 @@ pub fn curve_by_name(name: &str) -> Option<VoltageCurve> {
     }
 }
 
-/// SoC for `mv` on an ascending table: linear between the bracketing points, the first of equal
-/// voltages, the top above the table and 0 below it.
 fn ascending_soc(points: &[(u16, u16)], mv: u16) -> u16 {
     let Some(i) = points.iter().position(|&(v, _)| v >= mv) else {
         return points.last().map_or(0, |&(_, soc)| soc);
@@ -524,8 +505,6 @@ fn ascending_soc(points: &[(u16, u16)], mv: u16) -> u16 {
     u16::try_from(soc).unwrap_or(soc_hi)
 }
 
-/// SoC for `mv` on a topping table: where the voltage first fell to `mv` (the table's running
-/// minimum, linear between its steps), clamped to the table's ends.
 fn topping_soc(points: &[(u16, u16)], mv: u16) -> u16 {
     let Some((&(mut v_hi, mut soc_lo), rest)) = points.split_first() else {
         return 0;
@@ -547,42 +526,25 @@ fn topping_soc(points: &[(u16, u16)], mv: u16) -> u16 {
     soc_lo
 }
 
-/// A charge in progress on a curve with a charging table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Charging {
-    /// The charge's level so far: from the level before it (when known), never dropping.
     level: u8,
-    /// Highest millivolts of the charge.
+
     peak_mv: u16,
-    /// The voltage fell from a peak in the peak region: the constant-voltage phase.
+
     topping: bool,
 }
 
-/// What a device on a curve with a charging table has shown around its charges, so that a
-/// charge reads as G HUB shows it: never below the level before it, never dropping, and the
-/// level after it held until the voltage settles.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ChargeTrack {
-    /// Level of the latest non-charging reading since the last charge started: the floor of
-    /// the next charge.
     before: Option<u8>,
-    /// The charge in progress.
+
     charging: Option<Charging>,
-    /// The last charge's level: later readings read at most this until one reaches it (the
-    /// voltage stays up for a while after unplugging).
+
     cap: Option<u8>,
 }
 
 impl ChargeTrack {
-    /// Battery percent for `mv` with status `charge` on `curve`, truncated.
-    ///
-    /// A curve with a charging table reads Charging on its ascending branch until the voltage
-    /// has fallen `topping_fall_mv` from a peak in the peak region, then on its descending
-    /// branch, never below the level before the charge (when known) nor below the charge's
-    /// earlier readings. A Charging reading below the descending table after such a peak starts
-    /// a new charge (the unplug was missed). Full reads 100. Other readings use the discharge
-    /// curve, at most the last charge's level until they reach it. A curve without a charging
-    /// table always reads the discharge curve.
     pub fn percent(&mut self, curve: VoltageCurve, mv: u16, charge: Charge) -> u8 {
         let Some(table) = curve.charging() else {
             *self = Self::default();
@@ -642,8 +604,6 @@ impl ChargeTrack {
         c.level
     }
 
-    /// Forgets the charge, e.g. when the device goes off or stops answering; a level read since
-    /// the last charge started stays the next charge's floor.
     pub fn reset(&mut self) {
         *self = Self {
             before: self.before,
@@ -712,7 +672,6 @@ mod tests {
         );
     }
 
-    /// Percents of a charging `curve` fed `readings` (mV, status) in order from fresh state.
     fn track(curve: VoltageCurve, readings: &[(u16, Charge)]) -> Vec<u8> {
         let mut t = ChargeTrack::default();
         readings
@@ -725,28 +684,26 @@ mod tests {
     fn prox_charging_uses_ascending_curve() {
         use Charge::Charging;
         let prox = VoltageCurve::ProXWirelessGhub;
-        // XML ascending point 4.085 V -> 52.219 %: the owner's Refresh reading (98 % on the
-        // discharge curve).
+
         assert_eq!(track(prox, &[(4085, Charging)]), [52]);
-        // G HUB showed 58.6631393 % for 4110 mV charging: XML point 4.110 V -> 58.663 %.
+
         assert_eq!(track(prox, &[(4110, Charging)]), [58]);
-        // 4.052 V appears twice (41.24 %, 41.54 %): the first, lower SoC.
+
         assert_eq!(track(prox, &[(4052, Charging)]), [41]);
-        // 4.016 V -> 23.998 %: SoC is floored when scaled, so 23, not 24.
+
         assert_eq!(track(prox, &[(4016, Charging)]), [23]);
-        // Between 3.700 V -> 1.537 % and 3.726 V -> 1.815 %: 1.687 %.
+
         assert_eq!(track(prox, &[(3714, Charging)]), [1]);
-        // Above the ascending table (top 4.275 V -> 86.861 %) clamps to its top.
+
         assert_eq!(track(prox, &[(4300, Charging)]), [86]);
-        // Below it: empty.
+
         assert_eq!(track(prox, &[(3400, Charging)]), [0]);
     }
 
     #[test]
     fn prox_topping_uses_descending_curve() {
         use Charge::Charging;
-        // 4258 mV (ascending 4.258 V -> 84.945 %) is the peak and lies in the peak region; the
-        // fall to 4232 mV starts topping: descending 4.232 V -> 94.521 %, then 4.214 V -> 98.211 %.
+
         assert_eq!(
             track(
                 VoltageCurve::ProXWirelessGhub,
@@ -764,8 +721,7 @@ mod tests {
     #[test]
     fn prox_start_mid_charge_reads_ascending_until_a_fall_from_the_peak() {
         use Charge::Charging;
-        // No peak seen yet: 4232 mV on the ascending curve (XML point 4.232 V -> 81.445 %), lower
-        // than the descending 94 %.
+
         assert_eq!(
             track(
                 VoltageCurve::ProXWirelessGhub,
@@ -778,8 +734,7 @@ mod tests {
     #[test]
     fn prox_topping_stays_on_a_rise() {
         use Charge::Charging;
-        // A 10 mV fall from 4300 starts topping; a rise during topping stays on the descending
-        // curve (above its top 4.273 V -> 87.176 % clamps).
+
         assert_eq!(
             track(
                 VoltageCurve::ProXWirelessGhub,
@@ -792,8 +747,7 @@ mod tests {
     #[test]
     fn prox_topping_needs_a_10_mv_fall_from_the_peak() {
         use Charge::Charging;
-        // Noise in the peak region stays ascending (4255 mV: 84 ascending, 90 descending); the
-        // 10 mV fall from 4260 starts topping: descending 4.250 V -> 90.709 %.
+
         assert_eq!(
             track(
                 VoltageCurve::ProXWirelessGhub,
@@ -811,9 +765,7 @@ mod tests {
     #[test]
     fn prox_charge_starts_at_the_level_before_it_and_never_drops() {
         use Charge::{Charging, Discharging};
-        // G HUB (owner capture): plugged in again at 63 % with 3800 mV (ascending 2.83 %), it
-        // kept 63.6 %, then followed the curve: 4135 mV -> 64.21 %, 4138 mV -> 64.83 %. A lower
-        // charging reading keeps the level.
+
         assert_eq!(
             track(
                 VoltageCurve::ProXWirelessGhub,
@@ -844,8 +796,7 @@ mod tests {
     #[test]
     fn prox_after_unplug_stays_at_the_charge_level_until_the_voltage_settles() {
         use Charge::{Charging, Discharging};
-        // Owner capture: charging at 63 %, unplugged; the voltage stayed up (4132 mV, 100 % on the
-        // discharge curve), then 3802 mV (63 %) ends the cap and lower readings pass through.
+
         assert_eq!(
             track(
                 VoltageCurve::ProXWirelessGhub,
@@ -864,7 +815,7 @@ mod tests {
     #[test]
     fn prox_charging_below_the_topping_table_after_a_peak_is_a_new_charge() {
         use Charge::Charging;
-        // The unplug and re-plug were missed: 3714 mV is below the descending table (4206 mV).
+
         assert_eq!(
             track(
                 VoltageCurve::ProXWirelessGhub,

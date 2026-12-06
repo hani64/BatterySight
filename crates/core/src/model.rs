@@ -1,10 +1,7 @@
-//! Device state shared by the engines, the hub and the UI.
-
 use serde::Deserialize;
 
 use crate::time::Ms;
 
-/// Stable identity of a device across reconnects.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DeviceKey(pub String);
 
@@ -19,7 +16,6 @@ pub enum DeviceKind {
     Other,
 }
 
-/// Battery level for devices that only report a bucket, ordered empty to full.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CoarseLevel {
     Critical,
@@ -50,7 +46,6 @@ pub enum Presence {
     Offline,
 }
 
-/// Transport the device is reached through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Via {
     Receiver,
@@ -58,7 +53,6 @@ pub enum Via {
     Bluetooth,
 }
 
-/// How well support for a device is verified. `Generic` is runtime-only (no catalog entry).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Verification {
     HardwareTested,
@@ -67,7 +61,6 @@ pub enum Verification {
     Generic,
 }
 
-/// Where a reading came from: device-initiated report, our query, or the OS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Source {
     Push,
@@ -88,14 +81,12 @@ pub struct DeviceState {
     pub updated_ms: Ms,
     pub source: Source,
     pub verification: Verification,
-    /// The engine's minimum for battery checks driven by audio or a device's awake
-    /// signal, when an interval setting is available.
+
     pub poll_min_ms: Option<Ms>,
-    /// Whether the device reports battery changes on its own.
+
     pub reports_changes: bool,
 }
 
-/// Partial change to a [`DeviceState`]; `None` fields leave the current value untouched.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceUpdate {
     pub key: DeviceKey,
@@ -109,7 +100,6 @@ pub struct DeviceUpdate {
     pub source: Source,
 }
 
-/// A reading from a system source that does not participate in HID grant routing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SystemObservation {
     pub update: DeviceUpdate,
@@ -118,7 +108,6 @@ pub struct SystemObservation {
 }
 
 impl DeviceState {
-    /// Merges `u` into `self`. A sleeping or offline device keeps its last known level.
     pub fn apply(&mut self, u: &DeviceUpdate, now: Ms) {
         if let Some(name) = &u.name {
             self.name.clone_from(name);

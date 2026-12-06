@@ -1,14 +1,3 @@
-"""Composes the README's screenshots from the app's own 2x renders.
-
-First render them (the app draws the widget, hover card and history chart itself):
-
-    cargo test -p batterysight screenshots -- --ignored
-
-then run `python assets/screenshots/compose.py` (needs Pillow and NumPy, and Windows for its
-fonts). Around those renders it draws the parts Windows draws: the desktop and taskbar, the
-menu and the history window's frame and controls, at 2x with Windows 11's fonts and metrics.
-"""
-
 from pathlib import Path
 
 import numpy as np
@@ -19,20 +8,26 @@ RAW = ROOT / "target" / "screenshots"
 OUT = Path(__file__).resolve().parent
 LOGO = ROOT / "assets" / "icon" / "logo.png"
 FONTS = Path("C:/Windows/Fonts")
-X = 2  # everything is drawn at 2x: 1 unit below = 2 pixels
+X = 2
 
 
 def font(name: str, px: float) -> ImageFont.FreeTypeFont:
     return ImageFont.truetype(str(FONTS / name), round(px * X))
 
 
-UI = lambda px=12: font("segoeui.ttf", px)  # noqa: E731  Win32 menus and controls: 9 pt
-CLOCK = lambda px=12: font("segoeui.ttf", px)  # noqa: E731
-ICONS = lambda px=16: font("SegoeIcons.ttf", px)  # noqa: E731  Segoe Fluent Icons
+def ui_font(px: float = 12) -> ImageFont.FreeTypeFont:
+    return font("segoeui.ttf", px)
+
+
+def clock_font(px: float = 12) -> ImageFont.FreeTypeFont:
+    return font("segoeui.ttf", px)
+
+
+def icon_font(px: float = 16) -> ImageFont.FreeTypeFont:
+    return font("SegoeIcons.ttf", px)
 
 
 def raw(name: str, opaque: bool = False) -> Image.Image:
-    """A render from the screenshots test: premultiplied BGRA rows."""
     w, h = map(int, (RAW / f"{name}.txt").read_text().split())
     a = np.frombuffer((RAW / f"{name}.bgra").read_bytes(), np.uint8).reshape(h, w, 4)
     a = a.astype(np.float32)
@@ -54,7 +49,6 @@ def rounded(im: Image.Image, radius: float) -> Image.Image:
 
 
 def shadow(size, radius: float, blur: float, offset: float, opacity: int) -> Image.Image:
-    """A soft shadow for a rounded rectangle of `size`, with room around it."""
     pad = round(blur * 3 * X)
     w, h = size[0] + 2 * pad, size[1] + 2 * pad
     mask = Image.new("L", (w, h), 0)
@@ -67,18 +61,16 @@ def shadow(size, radius: float, blur: float, offset: float, opacity: int) -> Ima
 
 
 def floating(im: Image.Image, radius: float, blur=16, offset=8, opacity=70) -> Image.Image:
-    """`im` with rounded corners on a Windows 11 shadow, on a transparent canvas."""
     sh, pad = shadow(im.size, radius, blur, offset, opacity)
     sh.alpha_composite(rounded(im, radius), (pad, pad))
     return sh
 
 
 def wallpaper(w: int, h: int, dark: bool) -> Image.Image:
-    """An abstract Windows 11-like wallpaper: soft blue blooms."""
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
     base = np.array([10, 22, 48] if dark else [214, 228, 246], np.float32)
     img = np.ones((h, w, 3), np.float32) * base
-    blooms = [  # (x, y, radius, colour) as fractions of the canvas
+    blooms = [
         (0.18, 0.95, 0.55, (0, 103, 192) if dark else (120, 175, 240)),
         (0.62, 0.65, 0.42, (46, 140, 255) if dark else (150, 200, 255)),
         (0.95, 0.15, 0.40, (0, 60, 140) if dark else (190, 215, 250)),
@@ -92,13 +84,10 @@ def wallpaper(w: int, h: int, dark: bool) -> Image.Image:
 
 
 def hero(dark: bool) -> Image.Image:
-    """The taskbar's right end with the widget, the system tray and the clock, and the
-    mouse's hover card above it, on a desktop."""
     theme = "dark" if dark else "light"
     widget, card = raw(f"widget-{theme}"), raw(f"card-{theme}")
     W, H, bar = 600 * X, 190 * X, 48 * X
     img = wallpaper(W, H, dark)
-    # Taskbar: the desktop seen through a tinted, blurred surface (Mica), with a hairline.
     region = img.crop((0, H - bar, W, H)).filter(ImageFilter.GaussianBlur(30 * X))
     tint = Image.new("RGBA", region.size, (32, 32, 32, 235) if dark else (243, 243, 243, 235))
     region.alpha_composite(tint)
@@ -108,25 +97,23 @@ def hero(dark: bool) -> Image.Image:
     img.alpha_composite(hairline, (0, H - bar))
     fg = (255, 255, 255, 255) if dark else (26, 26, 26, 255)
 
-    # From the right: clock, tray icons, the show-hidden chevron, then BatterySight.
     x = W - 16 * X
     for i, line in enumerate(("11:19 AM", "11/25/2026")):
-        f = CLOCK(12)
+        f = clock_font(12)
         tw = d.textlength(line, font=f)
         d.text((x - tw, H - bar + (7 + i * 17) * X), line, font=f, fill=fg)
     x -= 84 * X
-    for glyph in ("\uE995", "\uE701"):  # volume, Wi-Fi
-        f = ICONS(16)
+    for glyph in ("\uE995", "\uE701"):
+        f = icon_font(16)
         tw = d.textlength(glyph, font=f)
         d.text((x - tw, H - bar + 16 * X), glyph, font=f, fill=fg)
         x -= 30 * X
-    f = ICONS(12)
+    f = icon_font(12)
     d.text((x - d.textlength("\uE70E", font=f) - 6 * X, H - bar + 18 * X), "\uE70E", font=f, fill=fg)
     x -= 36 * X
     wx = x - widget.width
     img.alpha_composite(widget, (wx, H - bar))
 
-    # The hover card over the mouse (the strip's middle device), 8 px above the taskbar.
     c = floating(card, 8, blur=12, offset=4, opacity=90 if dark else 60)
     cx = wx + widget.width // 2 - c.width // 2
     cy = H - bar - 8 * X - card.height - (c.height - card.height) // 2
@@ -150,7 +137,6 @@ MENU = [
 
 
 def menu(dark: bool) -> Image.Image:
-    """BatterySight's menu as Windows 11 draws a popup menu."""
     row, sep, pad, width = 30, 9, 4, 300
     h = pad * 2 + sum(row if item else sep for item in MENU)
     bg = (44, 44, 44) if dark else (249, 249, 249)
@@ -170,31 +156,28 @@ def menu(dark: bool) -> Image.Image:
         if kind == "hover":
             d.rounded_rectangle((4 * X, (y + 1) * X, (width - 4) * X, (y + row - 1) * X), 4 * X, fill=hover)
         if kind == "check":
-            d.text((14 * X, (y + 8) * X), "\uE73E", font=ICONS(12), fill=fg)
-        d.text((40 * X, (y + 6) * X), text, font=UI(12), fill=fg)
+            d.text((14 * X, (y + 8) * X), "\uE73E", font=icon_font(12), fill=fg)
+        d.text((40 * X, (y + 6) * X), text, font=ui_font(12), fill=fg)
         if kind == "sub":
-            d.text(((width - 26) * X, (y + 9) * X), "\uE76C", font=ICONS(10), fill=fg)
+            d.text(((width - 26) * X, (y + 9) * X), "\uE76C", font=icon_font(10), fill=fg)
         y += row
     d.rounded_rectangle((0, 0, img.width - 1, img.height - 1), 8 * X, outline=border, width=X)
     return floating(img, 8, blur=14, offset=6, opacity=110 if dark else 55)
 
 
 def history() -> Image.Image:
-    """The Battery history window: its frame and controls around the app's own chart."""
     chart = raw("chart", opaque=True)
     W, H, title = 952, 564, 32
     img = Image.new("RGBA", (W * X, H * X), (255, 255, 255, 255))
     d = ImageDraw.Draw(img)
     fg = (26, 26, 26)
-    # Title bar: icon, title, caption buttons.
     d.rectangle((0, 0, W * X, title * X), fill=(243, 243, 243))
     logo = Image.open(LOGO).convert("RGBA").resize((16 * X, 16 * X), Image.LANCZOS)
     img.alpha_composite(logo, (10 * X, 8 * X))
-    d.text((34 * X, 7 * X), "Battery history \u2014 BatterySight", font=UI(12), fill=fg)
-    for i, glyph in enumerate(("\uE8BB", "\uE922", "\uE921")):  # close, maximize, minimize
+    d.text((34 * X, 7 * X), "Battery history \u2014 BatterySight", font=ui_font(12), fill=fg)
+    for i, glyph in enumerate(("\uE8BB", "\uE922", "\uE921")):
         gx = W - 46 * (i + 1) + 18
-        d.text((gx * X, 11 * X), glyph, font=ICONS(10), fill=fg)
-    # Device list.
+        d.text((gx * X, 11 * X), glyph, font=icon_font(10), fill=fg)
     lx0, ly0, lx1, ly1 = 16, 48, 266, 548
     d.rectangle((lx0 * X, ly0 * X, lx1 * X, ly1 * X), outline=(130, 135, 144), width=X)
     devices = ["PRO X Wireless Gaming Headset", "PRO X Superlight", "Xbox Wireless Controller"]
@@ -203,8 +186,7 @@ def history() -> Image.Image:
         selected = i == 1
         if selected:
             d.rectangle(((lx0 + 1) * X, top * X, (lx1 - 1) * X, (top + 20) * X), fill=(0, 120, 215))
-        d.text(((lx0 + 4) * X, (top + 2) * X), name, font=UI(12), fill=(255, 255, 255) if selected else fg)
-    # Range buttons, 24 h pressed.
+        d.text(((lx0 + 4) * X, (top + 2) * X), name, font=ui_font(12), fill=(255, 255, 255) if selected else fg)
     for i, label in enumerate(("24 h", "7 d", "30 d")):
         bx = 282 + i * 87
         pressed = i == 0
@@ -215,9 +197,9 @@ def history() -> Image.Image:
             outline=(0, 84, 153) if pressed else (208, 208, 208),
             width=X,
         )
-        f = UI(12)
+        f = ui_font(12)
         d.text(((bx + 39) * X - d.textlength(label, font=f) / 2, 58 * X), label, font=f, fill=fg)
-    d.text((282 * X, 98 * X), "Time left: about 46 h", font=UI(12), fill=fg)
+    d.text((282 * X, 98 * X), "Time left: about 46 h", font=ui_font(12), fill=fg)
     img.paste(chart, (282 * X, (548 - 413) * X))
     d.rounded_rectangle((0, 0, img.width - 1, img.height - 1), 8 * X, outline=(200, 200, 200), width=X)
     return floating(img, 8, blur=20, offset=10, opacity=60)

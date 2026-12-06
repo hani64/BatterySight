@@ -1,8 +1,3 @@
-//! HID interfaces and local Bluetooth radio/interface notifications.
-//!
-//! Configuration Manager calls [`on_notification`] on a thread-pool thread; it only posts an
-//! event to the reactor. Interfaces present before registration are not reported.
-
 use std::ffi::c_void;
 use std::mem::offset_of;
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
@@ -33,26 +28,22 @@ use windows::core::GUID;
 use crate::hid_enum::cm_result;
 use crate::reactor::{OsEvent, Poster};
 
-/// Keeps the interface notifications registered; unregisters on drop.
 pub struct NotifyGuard {
     _registration: Registration<Poster>,
 }
 
 struct Registration<T> {
     handle: HCMNOTIFICATION,
-    /// Stable callback context; freed only after unregistering.
+
     _context: Box<T>,
 }
 
 impl<T> Drop for Registration<T> {
     fn drop(&mut self) {
-        // SAFETY: the handle came from `CM_Register_Notification`. Unregistering waits for
-        // callbacks in progress, so the poster outlives every callback.
         let _ = unsafe { CM_Unregister_Notification(self.handle) };
     }
 }
 
-/// Posts `InterfaceArrived` and `InterfaceRemoved` for HID interfaces until the guard drops.
 pub fn register_hid_notifications(poster: Poster) -> windows::core::Result<NotifyGuard> {
     register_interface(poster, GUID_DEVINTERFACE_HID)
 }
@@ -83,8 +74,7 @@ fn register<T>(
     callback: PCM_NOTIFY_CALLBACK,
 ) -> windows::core::Result<Registration<T>> {
     let mut handle = HCMNOTIFICATION::default();
-    // SAFETY: the filter is valid for the call; the boxed callback context is stable
-    // until the registration drops, then gets freed only after unregistering.
+
     let result = unsafe {
         CM_Register_Notification(
             filter,
@@ -100,7 +90,6 @@ fn register<T>(
     })
 }
 
-/// `PCM_NOTIFY_CALLBACK` for the HID interface filter. `context` is the guard's `Poster`.
 unsafe extern "system" fn on_notification(
     _notify: HCMNOTIFICATION,
     context: *const c_void,
@@ -108,7 +97,6 @@ unsafe extern "system" fn on_notification(
     data: *const CM_NOTIFY_EVENT_DATA,
     size: u32,
 ) -> u32 {
-    // SAFETY: the context is the poster boxed in the guard, alive while registered.
     let poster = unsafe { &*context.cast::<Poster>() };
     let arrived = match action {
         CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL => true,
@@ -120,12 +108,11 @@ unsafe extern "system" fn on_notification(
     if data.is_null() || (size as usize) < link_offset {
         return ERROR_SUCCESS.0;
     }
-    // SAFETY: the class GUID ends before the link offset, inside the reported size.
+
     let class = unsafe { (*data).u.DeviceInterface.ClassGuid };
     let event = match class {
         GUID_DEVINTERFACE_HID if arrived => OsEvent::InterfaceArrived,
         GUID_DEVINTERFACE_HID => OsEvent::InterfaceRemoved {
-            // SAFETY: Configuration Manager passes `size` readable bytes of interface data.
             path: unsafe { symbolic_link(data, size) },
         },
         GUID_BTHPORT_DEVICE_INTERFACE | GUID_BLUETOOTHLE_DEVICE_INTERFACE => {
@@ -142,8 +129,7 @@ unsafe extern "system" fn on_notification(
 
 struct RadioContext {
     poster: Poster,
-    // A query-remove must close the handle before returning from the callback.
-    // Closing a Win32 handle from another thread is supported; only one caller takes it.
+
     radio: Mutex<Option<OwnedHandle>>,
 }
 
@@ -151,13 +137,12 @@ pub(crate) struct RadioNotify {
     _registration: Registration<RadioContext>,
 }
 
-/// Finds already-installed local radios, not remote devices. No inquiry is initiated.
 pub(crate) fn watch_local_radios(poster: &Poster) -> Vec<RadioNotify> {
     let params = BLUETOOTH_FIND_RADIO_PARAMS {
         dwSize: size_of::<BLUETOOTH_FIND_RADIO_PARAMS>() as u32,
     };
     let mut handle = HANDLE::default();
-    // SAFETY: `params` and the writable handle slot live through the call.
+
     let Ok(find) = (unsafe { BluetoothFindFirstRadio(&params, &mut handle) }) else {
         return Vec::new();
     };
@@ -171,7 +156,7 @@ pub(crate) fn watch_local_radios(poster: &Poster) -> Vec<RadioNotify> {
         filter.u.DeviceHandle.hTarget = handle;
         let context = Box::new(RadioContext {
             poster: poster.clone(),
-            // SAFETY: BluetoothFindFirst/NextRadio transfers this open handle to the caller.
+
             radio: Mutex::new(Some(unsafe { OwnedHandle::from_raw_handle(handle.0) })),
         });
         if let Ok(registration) = register(&filter, context, Some(on_radio_notification)) {
@@ -179,12 +164,12 @@ pub(crate) fn watch_local_radios(poster: &Poster) -> Vec<RadioNotify> {
                 _registration: registration,
             });
         }
-        // SAFETY: `find` is live and `handle` is a writable out slot.
+
         if unsafe { BluetoothFindNextRadio(find, &mut handle) }.is_err() {
             break;
         }
     }
-    // SAFETY: releases the iterator, not the individual radio handles.
+
     let _ = unsafe { BluetoothFindRadioClose(find) };
     radios
 }
@@ -196,7 +181,6 @@ unsafe extern "system" fn on_radio_notification(
     data: *const CM_NOTIFY_EVENT_DATA,
     size: u32,
 ) -> u32 {
-    // SAFETY: the radio context stays boxed until unregistering waits for this callback.
     let context = unsafe { &*context.cast::<RadioContext>() };
     if matches!(
         action,
@@ -213,14 +197,12 @@ unsafe extern "system" fn on_radio_notification(
     }
     match action {
         CM_NOTIFY_ACTION_DEVICEQUERYREMOVEFAILED | CM_NOTIFY_ACTION_DEVICEREMOVECOMPLETE => {
-            // Re-enumerate/register on the device thread, never inside the callback.
             context.poster.post(OsEvent::BluetoothInterface {
                 radio: true,
                 arrived: false,
             });
         }
         CM_NOTIFY_ACTION_DEVICECUSTOMEVENT => {
-            // SAFETY: Configuration Manager passes `size` readable bytes of event data.
             if let Some(connected) = unsafe { hci_link(data, size as usize) } {
                 context.poster.post(OsEvent::BluetoothLink { connected });
             }
@@ -230,9 +212,6 @@ unsafe extern "system" fn on_radio_notification(
     ERROR_SUCCESS.0
 }
 
-/// Reads only the connection type and state, never the remote address.
-///
-/// Safety: if non-null, `data` points to `size` readable bytes from CM.
 unsafe fn hci_link(data: *const CM_NOTIFY_EVENT_DATA, size: usize) -> Option<bool> {
     const START: usize =
         offset_of!(CM_NOTIFY_EVENT_DATA, u) + offset_of!(CM_NOTIFY_EVENT_DATA_0_1, Data);
@@ -241,7 +220,7 @@ unsafe fn hci_link(data: *const CM_NOTIFY_EVENT_DATA, size: usize) -> Option<boo
     if data.is_null() || size < START {
         return None;
     }
-    // SAFETY: the filter, event GUID and data size are fully before START.
+
     let (filter, guid, len) = unsafe {
         (
             (*data).FilterType,
@@ -256,7 +235,7 @@ unsafe fn hci_link(data: *const CM_NOTIFY_EVENT_DATA, size: usize) -> Option<boo
     {
         return None;
     }
-    // SAFETY: both byte offsets are within the checked event payload.
+
     let (kind, connected) = unsafe {
         let payload = data.cast::<u8>().add(START);
         (*payload.add(TYPE), *payload.add(CONNECTED))
@@ -268,18 +247,11 @@ unsafe fn hci_link(data: *const CM_NOTIFY_EVENT_DATA, size: usize) -> Option<boo
     .then_some(connected != 0)
 }
 
-/// The interface path in device interface event data, NUL-terminated like
-/// `HidInterface::path`.
-///
-/// # Safety
-/// `data` must point to `size` readable bytes of `CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE`
-/// event data.
 unsafe fn symbolic_link(data: *const CM_NOTIFY_EVENT_DATA, size: u32) -> Vec<u16> {
     let offset =
         offset_of!(CM_NOTIFY_EVENT_DATA, u) + offset_of!(CM_NOTIFY_EVENT_DATA_0_0, SymbolicLink);
     let units = (size as usize).saturating_sub(offset) / size_of::<u16>();
-    // SAFETY: the link starts at `offset` and fills the rest of the `size` bytes; it is
-    // 2-aligned because it follows a GUID in an 8-aligned structure.
+
     let link = unsafe { slice::from_raw_parts(data.cast::<u8>().add(offset).cast::<u16>(), units) };
     let end = link
         .iter()
@@ -325,9 +297,9 @@ mod bluetooth_tests {
             );
             reactor.wait(Some(0), 0)
         };
-        assert!(deliver(2, 1, 10).is_empty()); // SCO is not device presence.
-        assert!(deliver(1, 1, 9).is_empty()); // Truncated before `connected`.
-        assert!(deliver(1, 1, 11).is_empty()); // Claims bytes past the event.
+        assert!(deliver(2, 1, 10).is_empty());
+        assert!(deliver(1, 1, 9).is_empty());
+        assert!(deliver(1, 1, 11).is_empty());
         assert_eq!(
             deliver(1, 1, 10),
             [OsEvent::BluetoothLink { connected: true }]
@@ -359,8 +331,6 @@ mod tests {
 
     const LINK: &str = r"\\?\HID#VID_046D&PID_C547&MI_02&Col01#8&2a2b3c4d&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
 
-    /// Calls the callback the way Configuration Manager does: event data with the symbolic
-    /// link inline after the class GUID, sized to the link and its NUL.
     fn deliver(poster: &Poster, action: CM_NOTIFY_ACTION, link: &str) {
         let units: Vec<u16> = link.encode_utf16().chain([0]).collect();
         let link_offset = offset_of!(CM_NOTIFY_EVENT_DATA, u)
@@ -368,7 +338,7 @@ mod tests {
         let size = link_offset + units.len() * 2;
         let mut buffer = vec![0u64; size.div_ceil(8)];
         let data = buffer.as_mut_ptr().cast::<CM_NOTIFY_EVENT_DATA>();
-        // SAFETY: the buffer is 8-aligned and large enough for the header and the link.
+
         unsafe {
             (*data).FilterType = CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE;
             (*data).u.DeviceInterface.ClassGuid = GUID_DEVINTERFACE_HID;

@@ -1,5 +1,3 @@
-//! Rapoo VT battery status from interrupt input only.
-
 use crate::catalog::{CollectionSelector, DeviceEntry, EngineKind, RapooConfig, RapooReport};
 use crate::engine::{Action, Engine};
 use crate::hid::{Collection, CollectionId, GroupId, HidGroup, ReportOrigin};
@@ -31,7 +29,6 @@ pub struct RapooEngine {
 }
 
 impl RapooEngine {
-    /// Selects only the matched entry's unique receive collection; never assigns a command role.
     pub fn new(group: &HidGroup, matched: &DeviceEntry) -> Option<Self> {
         super::usb_ids(group)?;
         let Match::Unique(rx) = Self::match_receive(group, matched, |index, selector| {
@@ -75,8 +72,6 @@ impl RapooEngine {
         rx: &Collection,
         entry: &DeviceEntry,
     ) -> Option<Self> {
-        // The runtime retained the preselected collection. Recheck its descriptor, not its
-        // product string: only pre-open cached metadata can satisfy a catalog product gate.
         let (config, selector) = Self::receive_role(entry)?;
         if !Self::matches_descriptor(rx, entry, config, selector) {
             return None;
@@ -125,7 +120,6 @@ impl RapooEngine {
         key.0.starts_with("rapoo:")
     }
 
-    /// `None` rejects a frame; `Some(None)` is a documented unavailable percentage.
     fn decode(&self, bytes: &[u8]) -> Option<Option<Level>> {
         if bytes.len() != self.input_len {
             return None;
@@ -144,8 +138,7 @@ impl RapooEngine {
                 }
                 if let Some(&[lo, hi, ..]) = bytes.get(13..) {
                     let pid = u16::from_le_bytes([lo, hi]);
-                    // The optional field is a model PID, not a unit identifier; zero may be
-                    // absent data on a padded Windows HID read.
+
                     if pid != 0 && pid != self.pid && Some(pid) != self.config.wired_pid {
                         return None;
                     }
@@ -175,8 +168,6 @@ impl Engine for RapooEngine {
     }
 
     fn on_grant(&mut self, _: &Grant, _: Ms) -> Vec<Action> {
-        // Refresh observes the existing reader just like arrival and resume. There is no
-        // refresh deadline to schedule: the end of its observation window changes nothing.
         Vec::new()
     }
 
@@ -195,7 +186,6 @@ impl Engine for RapooEngine {
         };
         self.expires = Some(now.saturating_add(SILENCE_MS));
         if self.registered && level.is_none() {
-            // This heartbeat proves presence but does not refresh the last measurement.
             return vec![Action::Awake(self.key.clone())];
         }
         let initial = DeviceUpdate {
@@ -209,7 +199,7 @@ impl Engine for RapooEngine {
             }),
             level,
             millivolts: None,
-            // The sources disagree on whether the status byte encodes charging at all.
+
             charge: Some(Charge::Unknown),
             presence: Some(Presence::Online),
             source: Source::Push,

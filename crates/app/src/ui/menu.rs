@@ -1,7 +1,3 @@
-//! The click menu: what it lists ([`Model`], built from the snapshot and the in-memory
-//! settings only, so opening it sends no device traffic and reads no file) and the popup
-//! made from it ([`track`]).
-
 use batterysight_core::model::{DeviceKey, DeviceState};
 use batterysight_core::scheduler::DEFAULT_INTERVAL_MS;
 use batterysight_core::settings::{
@@ -18,7 +14,6 @@ use windows::core::PCWSTR;
 
 use super::fallback::TrayReason;
 
-/// The low-battery thresholds the menu offers; a hand-edited other one is listed too.
 const THRESHOLDS: [Threshold; 8] = [
     Threshold::Off,
     Threshold::Percent(5),
@@ -30,24 +25,17 @@ const THRESHOLDS: [Threshold; 8] = [
     Threshold::Percent(40),
 ];
 
-/// The battery-check intervals (minutes) the menu offers, those at or above the device's
-/// minimum; a hand-edited other one is listed too.
 const INTERVALS: [u16; 5] = [5, 10, 15, 30, 60];
 
-/// A monitor that can show the widget.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MonitorInfo {
-    /// `GetMonitorInfoW`'s `szDevice`, such as `\\.\DISPLAY2`; kept in
-    /// [`MonitorChoice::Named`].
     pub device: String,
-    /// "Display N (WxH)".
+
     pub label: String,
     pub primary: bool,
 }
 
 impl MonitorInfo {
-    /// `index`: the monitor's place in the enumeration, numbering a device name without a
-    /// number of its own.
     pub fn new(device: String, index: usize, width: i32, height: i32, primary: bool) -> Self {
         let n = display_number(&device).unwrap_or(index + 1);
         MonitorInfo {
@@ -58,20 +46,18 @@ impl MonitorInfo {
     }
 }
 
-/// The number at the end of a monitor's device name (`\\.\DISPLAY2` → 2).
 pub fn display_number(device: &str) -> Option<usize> {
     let name = device.trim_end_matches(|c: char| c.is_ascii_digit());
     device[name.len()..].parse().ok()
 }
 
-/// What a menu entry does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MenuCommand {
     ToggleShown(DeviceKey),
     MoveLeft(DeviceKey),
     MoveRight(DeviceKey),
     Threshold(DeviceKey, Threshold),
-    /// Minutes between battery checks while the device is in use.
+
     Interval(DeviceKey, u16),
     History,
     ShowOn(MonitorChoice),
@@ -92,24 +78,20 @@ pub enum Item {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub label: String,
-    /// The menu id of its command ([`Model::command`]); 0 for a line without one.
+
     pub id: usize,
     pub checked: bool,
     pub enabled: bool,
 }
 
-/// The menu's items, and the command behind each id.
 #[derive(Debug)]
 pub struct Model {
     pub items: Vec<Item>,
-    /// Command `i` has id `i + 1` (0 is "nothing chosen" for `TrackPopupMenu`).
+
     commands: Vec<MenuCommand>,
 }
 
 impl Model {
-    /// The menu for `states` (the snapshot) and `settings`; `fallback`: why tray icons
-    /// show the devices, if they do; `can_autostart`: whether the Run value can be written
-    /// (the exe path is known).
     pub fn new(
         states: &[DeviceState],
         settings: &Settings,
@@ -119,7 +101,7 @@ impl Model {
     ) -> Model {
         let mut b = Builder::default();
         let mut items = Vec::new();
-        // Disconnected devices too: the widget shows them through the hub's removal grace.
+
         let listed: Vec<&DeviceState> = settings.ordered(states);
         let shown: Vec<&DeviceKey> = listed
             .iter()
@@ -171,15 +153,11 @@ impl Model {
         }
     }
 
-    /// The command behind menu id `id`; `None` for 0 (nothing chosen) or an unknown id.
     pub fn command(&self, id: usize) -> Option<MenuCommand> {
         self.commands.get(id.checked_sub(1)?).cloned()
     }
 }
 
-/// Applies `command` to `settings` and says whether they changed. `shown`: the keys of the
-/// devices shown, in shown order (a move skips hidden devices). Commands that are not
-/// settings (history, refresh, exit) change nothing.
 pub fn change(settings: &mut Settings, command: &MenuCommand, shown: &[DeviceKey]) -> bool {
     let before = settings.clone();
     match command {
@@ -189,7 +167,7 @@ pub fn change(settings: &mut Settings, command: &MenuCommand, shown: &[DeviceKey
         }
         MenuCommand::MoveLeft(key) => settings.move_left(key, shown),
         MenuCommand::MoveRight(key) => settings.move_right(key, shown),
-        // The level it already has (an explicit 15 % is the default's) is no change.
+
         MenuCommand::Threshold(key, threshold) if settings.threshold(key) != *threshold => {
             settings.set_threshold(key, *threshold);
         }
@@ -206,7 +184,6 @@ pub fn change(settings: &mut Settings, command: &MenuCommand, shown: &[DeviceKey
     *settings != before
 }
 
-/// Numbers the commands as their entries are made.
 #[derive(Default)]
 struct Builder {
     commands: Vec<MenuCommand>,
@@ -229,8 +206,6 @@ impl Builder {
         })
     }
 
-    /// A device's submenu; `at`: its place among the `shown` devices, `None` when hidden
-    /// (a hidden device does not move).
     fn device(
         &mut self,
         s: &DeviceState,
@@ -240,7 +215,7 @@ impl Builder {
     ) -> Item {
         let key = &s.key;
         let threshold = settings.threshold(key);
-        // Ids follow the menu's order.
+
         let mut items = vec![
             self.entry(
                 "Show on taskbar",
@@ -288,7 +263,7 @@ impl Builder {
             label: "Low-battery alert".into(),
             items: alerts,
         });
-        // Only for a device BatterySight asks while it is in use.
+
         if let Some(min_ms) = s.poll_min_ms {
             items.push(Item::Submenu {
                 label: "Check battery while in use".into(),
@@ -301,10 +276,6 @@ impl Builder {
         }
     }
 
-    /// "Check battery while in use": the device's minimum (`min_ms`, rounded up to whole
-    /// minutes), the presets above it, and `chosen` when it is none of them. The checked
-    /// entry is the interval in effect: `chosen`, or the default without one, but never
-    /// below the minimum.
     fn intervals(&mut self, key: &DeviceKey, chosen: Option<u16>, min_ms: Ms) -> Vec<Item> {
         let minutes_of = |ms: Ms| {
             u16::try_from(ms.div_ceil(60_000))
@@ -334,8 +305,6 @@ impl Builder {
             .collect()
     }
 
-    /// "Show on": all, main, each monitor; a chosen monitor that is not connected stays
-    /// listed (checked), so the choice is visible.
     fn monitors(&mut self, chosen: &MonitorChoice, monitors: &[MonitorInfo]) -> Vec<Item> {
         let mut items = vec![
             self.entry(
@@ -376,8 +345,6 @@ impl Builder {
         items
     }
 
-    /// "Show as"; while the user's choice is the widget but tray icons show the devices,
-    /// a line says why.
     fn display(&mut self, chosen: DisplayMode, fallback: Option<TrayReason>) -> Vec<Item> {
         let mut items = vec![
             self.entry(
@@ -409,7 +376,6 @@ impl Builder {
     }
 }
 
-/// A line without a command.
 fn note(label: &str) -> Item {
     Item::Entry(Entry {
         label: label.into(),
@@ -419,17 +385,13 @@ fn note(label: &str) -> Item {
     })
 }
 
-/// Shows `model` at the cursor and returns the chosen command. The caller holds no borrow
-/// of the UI state: the menu runs a modal loop.
 pub fn track(model: &Model, host: HWND) -> Option<MenuCommand> {
-    // SAFETY: the menus are ours and destroyed here (submenus with their parent); the
-    // strings outlive the calls that copy them.
     let chosen = unsafe {
         let menu = CreatePopupMenu().ok()?;
         append(menu, &model.items);
         let mut at = POINT::default();
         let _ = GetCursorPos(&mut at);
-        // The menu closes on a click elsewhere only if its owner is in the foreground.
+
         let _ = SetForegroundWindow(host);
         let chosen = TrackPopupMenu(
             menu,
@@ -448,13 +410,8 @@ pub fn track(model: &Model, host: HWND) -> Option<MenuCommand> {
     model.command(usize::try_from(chosen).ok()?)
 }
 
-/// Appends `items` to `menu`, submenus included.
-///
-/// # Safety
-/// `menu` is a live menu of this thread.
 unsafe fn append(menu: HMENU, items: &[Item]) {
     for item in items {
-        // SAFETY: `menu` is live; `text` outlives each call, which copies it.
         unsafe {
             match item {
                 Item::Separator => {
@@ -475,7 +432,7 @@ unsafe fn append(menu: HMENU, items: &[Item]) {
                     let Ok(sub) = CreatePopupMenu() else { continue };
                     append(sub, items);
                     let text = wide(&menu_text(label));
-                    // A submenu that was not attached is not destroyed with `menu`.
+
                     let attached = AppendMenuW(
                         menu,
                         MF_STRING | MF_POPUP,
@@ -495,7 +452,6 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
 }
 
-/// `label` as menu text: a single `&` would mark a mnemonic.
 fn menu_text(label: &str) -> String {
     label.replace('&', "&&")
 }
@@ -544,8 +500,6 @@ mod tests {
         ]
     }
 
-    /// The menu as text: submenus indented under "label ▸", checks as " ✓", disabled
-    /// entries as " (disabled)", separators as "---".
     fn lines(items: &[Item]) -> Vec<String> {
         fn walk(items: &[Item], depth: usize, out: &mut Vec<String>) {
             let indent = "  ".repeat(depth);
@@ -580,7 +534,6 @@ mod tests {
             .collect()
     }
 
-    /// Every entry with a command, as (id, label).
     fn entries(items: &[Item]) -> Vec<&Entry> {
         let mut out = Vec::new();
         for item in items {
@@ -664,7 +617,7 @@ mod tests {
         };
         settings.set_hidden(&mouse, true);
         settings.set_threshold(&headset, Threshold::Off);
-        // Hand-edited: not one of the menu's values.
+
         settings.set_threshold(&mouse, Threshold::Percent(80));
         let model = Model::new(
             &two_devices(),
@@ -675,7 +628,7 @@ mod tests {
         );
         let text = lines(&model.items);
         let at = |line: &str| text.iter().position(|l| l == line).unwrap();
-        // User order; the hidden mouse stays listed, unchecked, and cannot move.
+
         assert!(at("PRO X Wireless Gaming Headset — 77% ▸") < at("PRO X Superlight — 79% ▸"));
         let mouse_at = at("PRO X Superlight — 79% ▸");
         assert_eq!(
@@ -686,7 +639,7 @@ mod tests {
                 "  Move right (disabled)"
             ]
         );
-        // The headset is the only one shown: it cannot move either.
+
         let headset_at = at("PRO X Wireless Gaming Headset — 77% ▸");
         assert_eq!(
             text[headset_at + 1..headset_at + 6],
@@ -698,7 +651,7 @@ mod tests {
                 "    Off ✓",
             ]
         );
-        // The hand-edited 80 % shows checked, in its place after 40 %.
+
         assert_eq!(
             text[mouse_at + 12..mouse_at + 14],
             ["    40 %", "    80 % ✓"]
@@ -707,7 +660,7 @@ mod tests {
         assert!(text.contains(&"  All monitors".to_owned()));
         assert!(text.contains(&"  Tray icons ✓".to_owned()));
         assert!(text.contains(&"Start with Windows ✓".to_owned()));
-        // The user's own choice needs no explanation.
+
         assert!(!text.iter().any(|l| l.contains("for now")));
     }
 
@@ -757,19 +710,12 @@ mod tests {
         let model = Model::new(&[], &Settings::default(), &two_monitors(), None, true);
         assert_eq!(
             lines(&model.items)[..3],
-            [
-                "No devices found (disabled)",
-                "---",
-                // History is kept for devices not connected now.
-                "Battery history…"
-            ]
+            ["No devices found (disabled)", "---", "Battery history…"]
         );
     }
 
     #[test]
     fn disconnected_devices_are_listed_with_their_submenu() {
-        // The widget shows a disconnected device (through the hub's removal grace), so the
-        // menu lists it, and counts it among the shown devices for moves.
         let mut states = two_devices();
         states[0].presence = Presence::Offline;
         let model = Model::new(&states, &Settings::default(), &two_monitors(), None, true);
@@ -833,7 +779,7 @@ mod tests {
             MenuCommand::Exit,
         ]);
         assert_eq!(decoded, expected);
-        // Each command's entry carries the id that decodes to it.
+
         for e in entries.iter().filter(|e| e.id != 0) {
             let command = model.command(e.id).unwrap();
             let again = entries
@@ -916,12 +862,10 @@ mod tests {
         let mut s = Settings::default();
         let a = shown[0].clone();
         for command in [
-            // The checked entries again.
             MenuCommand::Threshold(a.clone(), Threshold::Percent(15)),
             MenuCommand::ShowOn(MonitorChoice::All),
             MenuCommand::ShowAs(DisplayMode::Widget),
             MenuCommand::Autostart(false),
-            // Not settings.
             MenuCommand::History,
             MenuCommand::Refresh,
             MenuCommand::Exit,
@@ -936,19 +880,17 @@ mod tests {
     fn monitor_label_numbers_by_device_name() {
         let m = MonitorInfo::new(r"\\.\DISPLAY12".into(), 0, 3840, 2160, false);
         assert_eq!(m.label, "Display 12 (3840x2160)");
-        // No number in the name: the place in the enumeration.
+
         let m = MonitorInfo::new("WEIRD".into(), 2, 800, 600, false);
         assert_eq!(m.label, "Display 3 (800x600)");
     }
 
-    /// The mouse and the headset, the headset asked during use with minimum `min_ms`.
     fn polled_headset(min_ms: u64) -> Vec<DeviceState> {
         let mut states = two_devices();
         states[1].poll_min_ms = Some(min_ms);
         states
     }
 
-    /// The entries of the only "Check battery while in use" submenu.
     fn intervals(states: &[DeviceState], settings: &Settings) -> Vec<String> {
         let model = Model::new(states, settings, &two_monitors(), None, true);
         let text = lines(&model.items);
@@ -975,14 +917,14 @@ mod tests {
         let text = lines(&model.items);
         let submenu = "  Check battery while in use ▸";
         assert_eq!(text.iter().filter(|l| *l == submenu).count(), 1);
-        // The headset's, right after its low-battery alert.
+
         let headset_at = text
             .iter()
             .position(|l| l == "PRO X Wireless Gaming Headset — 77% ▸")
             .unwrap();
         assert_eq!(text[headset_at + 4], "  Low-battery alert ▸");
         assert_eq!(text[headset_at + 13], submenu);
-        // Nothing for the mouse, which reports by itself.
+
         let mouse_at = text
             .iter()
             .position(|l| l == "PRO X Superlight — 79% ▸")
@@ -1003,7 +945,7 @@ mod tests {
                 "Every 60 min"
             ]
         );
-        // The 5-minute headset: 5 offered, the 10-minute default checked.
+
         assert_eq!(
             intervals(&polled_headset(300_000), &settings),
             [
@@ -1014,7 +956,7 @@ mod tests {
                 "Every 60 min"
             ]
         );
-        // A minimum between presets, rounded up to whole minutes, is listed too.
+
         assert_eq!(
             intervals(&polled_headset(400_000), &settings),
             [
@@ -1025,7 +967,7 @@ mod tests {
                 "Every 60 min"
             ]
         );
-        // A minimum above the default is the default.
+
         assert_eq!(
             intervals(&polled_headset(900_000), &settings),
             ["Every 15 min ✓", "Every 30 min", "Every 60 min"]
@@ -1093,7 +1035,7 @@ mod tests {
         let thirty = MenuCommand::Interval(a.clone(), 30);
         assert!(change(&mut s, &thirty, &shown));
         assert_eq!(s.interval(a), Some(30));
-        // The value it already has.
+
         assert!(!change(&mut s, &thirty, &shown));
         assert_eq!(s.interval(a), Some(30));
         let ten = MenuCommand::Interval(a.clone(), 10);

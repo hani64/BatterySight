@@ -1,16 +1,3 @@
-//! Runs the hub on a device thread over the reactor.
-//!
-//! The device thread owns the [`Reactor`], the HID and power notification registrations and
-//! the [`Hub`]; none of them leave it. Other threads see the devices through the
-//! [`Snapshot`] and talk to the thread through a [`RuntimeHandle`].
-//!
-//! While audio plays to a physical device (its container has an active audio session and a
-//! peak level of at least -60 dBFS), the device thread hands the hub an activity input for
-//! each of that device's registered devices as soon as the scheduler would grant one (for
-//! the PRO X Wireless, 10 minutes after its last read by default, 5 after a wake). Devices
-//! that do not allow audio-triggered reads or are asleep are not metered. Without an active
-//! session it sets no audio deadline, so a silent PC never wakes the thread for audio.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::convert::Infallible;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
@@ -38,19 +25,15 @@ use crate::system::handover::Handover;
 use crate::system::{bluetooth, xbox};
 use crate::trace::{Direction, Trace};
 
-/// How long [`RuntimeHandle::stop`] waits for the device thread to finish.
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Every known device as of the last change, ordered by key.
 pub struct Snapshot(pub Arc<Mutex<Vec<DeviceState>>>);
 
-/// Controls the device thread started by [`start`]. Dropping it stops the thread without
-/// waiting.
 pub struct RuntimeHandle {
     pub snapshot: Snapshot,
     poster: Poster,
     commands: Sender<Command>,
-    /// Disconnects once the device thread has released everything.
+
     finished: Receiver<Infallible>,
     thread: Option<JoinHandle<()>>,
 }
@@ -62,18 +45,14 @@ enum Command {
 }
 
 impl RuntimeHandle {
-    /// Asks for a fresh reading of every device, as far as the scheduler allows.
     pub fn refresh_now(&self) {
         self.command(Command::RefreshNow);
     }
 
-    /// Sets the user's gaps between battery reads while a device is in use (key → ms),
-    /// replacing earlier ones; the device's own minimum still applies.
     pub fn set_intervals(&self, gaps: HashMap<DeviceKey, Ms>) {
         self.command(Command::SetIntervals(gaps));
     }
 
-    /// Stops the device thread and waits up to 2 s for it to close the devices.
     pub fn stop(mut self) {
         self.command(Command::Stop);
         if self.finished.recv_timeout(STOP_TIMEOUT) == Err(RecvTimeoutError::Disconnected)
@@ -96,8 +75,6 @@ impl Drop for RuntimeHandle {
     }
 }
 
-/// Starts the device thread: opens every HID group an engine wants, feeds the hub and runs
-/// its sends. `on_change` is called on the device thread after each snapshot change.
 pub fn start(on_change: Box<dyn Fn() + Send>) -> windows::core::Result<RuntimeHandle> {
     let states = Arc::new(Mutex::new(Vec::new()));
     let shared = Arc::clone(&states);
@@ -122,16 +99,12 @@ pub fn start(on_change: Box<dyn Fn() + Send>) -> windows::core::Result<RuntimeHa
     })
 }
 
-/// Enters the multithreaded apartment, sets up the reactor and the notifications, reports
-/// the outcome on `ready`, starts watching audio activity, then runs until told to stop.
-/// Everything is released before it returns.
 fn device_thread(
     ready: &SyncSender<windows::core::Result<Poster>>,
     commands: &Receiver<Command>,
     states: Arc<Mutex<Vec<DeviceState>>>,
     on_change: Box<dyn Fn() + Send>,
 ) {
-    // Left last, after every COM object of this thread (`audio::peak` creates them) is gone.
     let _mta = match Mta::enter() {
         Ok(mta) => mta,
         Err(error) => {
@@ -140,7 +113,6 @@ fn device_thread(
         }
     };
     let setup = Reactor::new().and_then(|reactor| {
-        // Registered before the first enumeration so that no arrival is missed.
         let notify = register_hid_notifications(reactor.poster())?;
         let power = register_power(reactor.poster())?;
         Ok((reactor, notify, power))
@@ -155,9 +127,9 @@ fn device_thread(
     let _ = ready.send(Ok(reactor.poster()));
     let _bluetooth_interfaces = register_bluetooth_interfaces(&reactor.poster());
     let radios = watch_local_radios(&reactor.poster());
-    // Without it controllers are still polled on start, Refresh and resume.
+
     let _controllers = xbox::Watch::start(&reactor.poster()).ok();
-    // Without it no device is read on audio activity; every other trigger still works.
+
     let _audio = audio::start(reactor.poster())
         .inspect_err(|_| {
             reactor
@@ -187,24 +159,21 @@ fn device_thread(
     .run(commands);
 }
 
-/// The lowercased interface paths of one group: its identity across enumerations, which
-/// re-mint every `CollectionId` and `GroupId`.
 type PathSet = BTreeSet<String>;
 
-/// A selection independent of the fresh IDs minted by each enumeration.
 #[derive(PartialEq, Eq)]
 struct SelectionSignature {
     kind: EngineKind,
     direct: Option<usize>,
     report_id: Option<u8>,
-    /// I/O widths by selected role, in the same sorted path order as the group's `PathSet`.
+
     roles: Vec<PathWidths>,
 }
 
 #[derive(PartialEq, Eq)]
 struct PathWidths {
     receive: Option<u16>,
-    /// Output and feature widths; present only for a command path.
+
     send: Option<(u16, u16)>,
 }
 
@@ -220,66 +189,57 @@ struct ScannedGroup {
     pending: Option<PendingArrival>,
 }
 
-/// A group opened in the reactor and handed to the hub.
 struct Opened {
     id: GroupId,
     paths: PathSet,
     signature: SelectionSignature,
-    /// The collections opened, as the hub knows them.
+
     collections: Vec<CollectionId>,
-    /// The physical device's container id, which its audio endpoints share.
+
     container: Option<ContainerId>,
 }
 
-/// The device thread's state.
 struct Device {
     hub: Hub,
     radios: Vec<RadioNotify>,
     reactor: Reactor,
     groups: Vec<Opened>,
-    /// Still-present groups closed for a selection change, eligible for one replacement.
+
     replacements: BTreeSet<PathSet>,
-    /// Legacy HID++ display/receiver names, never used by catalog selectors.
+
     products: HashMap<String, String>,
-    /// Keeps a group closed after back-to-back read failures until the next arrival, resume
-    /// or refresh, and holds back one reopened too often in the last minute.
+
     guard: ReadFailureGuard,
-    /// When the first present group the reopen cap holds back may open; the device thread
-    /// rescans once then.
+
     release_at: Option<Ms>,
-    /// The present groups the reopen cap held back at the last scan, with their release.
+
     held: BTreeMap<PathSet, Ms>,
     audio: AudioActivity,
     bluetooth: bluetooth::Source,
     xbox: xbox::Source,
-    /// Hides a controller's previous row when it moves between Bluetooth and a cable.
+
     handover: Handover,
-    /// Retain the last HID container during the hub's removal grace for deduplication.
+
     hid_containers: BTreeMap<DeviceKey, ContainerId>,
     trace: Option<Trace>,
     states: Arc<Mutex<Vec<DeviceState>>>,
     on_change: Box<dyn Fn() + Send>,
 }
 
-/// What the device thread knows about audio playing to the devices.
 #[derive(Default)]
 struct AudioActivity {
-    /// Containers whose render endpoints have an active audio session.
     active: BTreeSet<ContainerId>,
-    /// Active containers found silent, and when to look at them again.
+
     silent: HashMap<ContainerId, Silence>,
 }
 
-/// An active container found silent at its last check.
 struct Silence {
-    /// When to look at it again.
     until: Ms,
-    /// How long it waits after that check; doubles up to [`SILENT_RECHECK_MAX_MS`].
+
     wait: Ms,
 }
 
 impl AudioActivity {
-    /// Records whether `container` has an active audio session.
     fn set(&mut self, container: ContainerId, active: bool) {
         if active {
             self.active.insert(container);
@@ -289,8 +249,6 @@ impl AudioActivity {
         }
     }
 
-    /// `container` was silent at `now`: looked at again [`SILENT_RECHECK_MS`] later, twice
-    /// as late after each further silent check, at most [`SILENT_RECHECK_MAX_MS`] later.
     fn silent_at(&mut self, container: ContainerId, now: Ms) {
         let wait = self
             .silent
@@ -329,7 +287,7 @@ impl Device {
             if self.xbox.take_due(now) {
                 self.poll_xbox();
             }
-            // May return nothing before the deadline; the loop then checks it again.
+
             let events = self.reactor.wait(self.deadline(), now_ms());
             let mut rescan = false;
             for event in events {
@@ -341,7 +299,6 @@ impl Device {
             loop {
                 match commands.try_recv() {
                     Ok(Command::RefreshNow) => {
-                        // A refresh also reopens groups the read-failure guard closed.
                         self.guard.clear();
                         self.rescan();
                         self.rearm_bluetooth();
@@ -358,7 +315,6 @@ impl Device {
         }
     }
 
-    /// Handles one event; returns whether the HID groups must be enumerated again.
     fn on_event(&mut self, event: OsEvent) -> bool {
         match event {
             OsEvent::Report { collection, bytes } => {
@@ -433,7 +389,6 @@ impl Device {
                 false
             }
             OsEvent::ReadFailed { collection } => {
-                // A handle gone stale (for example across sleep) comes back as a new group.
                 let failed = self
                     .groups
                     .iter()
@@ -478,7 +433,6 @@ impl Device {
                 false
             }
             OsEvent::Resume => {
-                // Handles stay open: a device asleep across the suspend keeps its entry.
                 self.guard.clear();
                 self.rescan();
                 self.rearm_bluetooth();
@@ -507,8 +461,6 @@ impl Device {
         }
     }
 
-    /// Enumerates the HID groups engines want, closes the opened ones no longer present
-    /// and opens the new ones the read-failure guard admits.
     fn rescan(&mut self) {
         self.apply_scan(hid_enum::enumerate(), now_ms());
     }
@@ -539,7 +491,6 @@ impl Device {
         self.apply_system(inputs, now);
     }
 
-    /// Hands system observations to the hub; they never produce sends.
     fn apply_system(&mut self, inputs: Vec<HubInput>, now: Ms) {
         let mut changed = false;
         for input in inputs {
@@ -553,8 +504,6 @@ impl Device {
         }
     }
 
-    /// When the device thread must next wake: the hub's deadline, a held-back group's
-    /// release or an activity check, whichever comes first.
     fn deadline(&self) -> Option<Ms> {
         [
             self.hub.next_deadline(),
@@ -568,7 +517,6 @@ impl Device {
         .min()
     }
 
-    /// Whether a held-back group's release is due at `now`; if so, the release is spent.
     fn release_due(&mut self, now: Ms) -> bool {
         let due = self.release_at.is_some_and(|at| now >= at);
         if due {
@@ -577,8 +525,6 @@ impl Device {
         due
     }
 
-    /// Devices of an opened group whose container has an active audio session, and when
-    /// each can next be read in response to audible audio ([`Hub::audio_ready_at`]).
     fn activity_candidates(&self) -> Vec<(ContainerId, DeviceKey, Ms)> {
         let mut candidates = Vec::new();
         if self.audio.active.is_empty() {
@@ -600,8 +546,6 @@ impl Device {
         candidates
     }
 
-    /// When a device of `container` that the scheduler could grant at `ready` may next be
-    /// checked: not while its container is known to be silent.
     fn activity_check_at(&self, container: &ContainerId, ready: Ms) -> Ms {
         let silent_until = self
             .audio
@@ -611,8 +555,6 @@ impl Device {
         ready.max(silent_until.unwrap_or(0))
     }
 
-    /// When an audio check is next due. `None` if no active session belongs to an eligible
-    /// device, including when only awake-signal devices share the containers.
     fn activity_deadline(&self) -> Option<Ms> {
         self.activity_candidates()
             .iter()
@@ -620,9 +562,6 @@ impl Device {
             .min()
     }
 
-    /// Reads the `peak` of each container with a device due at `now`, once, and hands
-    /// [`HubInput::Activity`] to its due devices if it plays something. A silent container
-    /// is looked at again later ([`AudioActivity::silent_at`]); an audible one starts over.
     fn check_activity(&mut self, now: Ms, peak: impl Fn(&ContainerId) -> Option<f32>) {
         let due: Vec<(ContainerId, DeviceKey)> = self
             .activity_candidates()
@@ -642,7 +581,6 @@ impl Device {
                 self.audio.silent_at(container, now);
             }
             for (_, key) in due.iter().filter(|(of, _)| *of == container) {
-                // An earlier input of this pass may have changed what the scheduler allows.
                 let ready = self.hub.audio_ready_at(key);
                 if activity_due(ready, now, self.audio.active.contains(&container), level) {
                     self.feed(HubInput::Activity(key.clone()), now);
@@ -651,8 +589,6 @@ impl Device {
         }
     }
 
-    /// [`Device::rescan`] on the interfaces `scanned` at `now`. `None` (the enumeration
-    /// failed) says nothing about which devices are present, so every group stays as it is.
     fn apply_scan(&mut self, scanned: Option<Vec<HidInterface>>, now: Ms) {
         self.apply_scan_with(scanned, now, hid_enum::cached_product_name);
     }
@@ -716,8 +652,7 @@ impl Device {
             .collect();
         self.replacements
             .retain(|paths| scanned.iter().any(|scan| &scan.paths == paths));
-        // Close every stale route before admitting any replacement. A physically present
-        // group whose selection changed (or was denied) was not disconnected.
+
         for index in (0..self.groups.len()).rev() {
             let old = &self.groups[index];
             let Some(scan) = scanned.iter_mut().find(|scan| scan.paths == old.paths) else {
@@ -741,8 +676,6 @@ impl Device {
         for ScannedGroup { paths, pending } in scanned {
             let Some(pending) = pending else { continue };
             if self.replacements.remove(&paths) {
-                // A selection change on a still-present group is not an I/O reopen.
-                // Consume the exemption before opening, so a failed attempt cannot reuse it.
                 self.arrive(pending, paths, true, now);
                 continue;
             }
@@ -763,8 +696,6 @@ impl Device {
         self.held = held;
     }
 
-    /// Opens only the preselected roles, preserving their identity through a failure or
-    /// the legacy Logitech product request. Traces a failed open or release after a hold.
     fn arrive(&mut self, pending: PendingArrival, paths: PathSet, replacement: bool, now: Ms) {
         let PendingArrival {
             mut group,
@@ -795,7 +726,6 @@ impl Device {
             }
         }
         if !selection.ready(&group) {
-            // A required role failed to open; never substitute another command collection.
             self.reactor.close_group(group.id);
             if let Some(trace) = &mut self.trace {
                 trace.open_failed(&paths);
@@ -820,7 +750,6 @@ impl Device {
         self.feed(HubInput::MatchedGroupArrived(group, selection), now_ms());
     }
 
-    /// Closes the group at `index` and tells the hub.
     fn remove(&mut self, index: usize) -> Opened {
         let gone = self.groups.remove(index);
         self.reactor.close_group(gone.id);
@@ -828,7 +757,6 @@ impl Device {
         gone
     }
 
-    /// Hands `input` to the hub, runs its sends and publishes a changed snapshot.
     fn feed(&mut self, input: HubInput, now: Ms) {
         let mut changed = false;
         let mut not_sent = Vec::new();
@@ -882,7 +810,7 @@ impl Device {
                 }
             }
         }
-        // The engine learns which of its writes never went out.
+
         for input in not_sent {
             self.feed(input, now);
         }
@@ -893,8 +821,7 @@ impl Device {
 
     fn publish(&mut self) {
         let mut snapshot = self.hub.snapshot();
-        // For each cached container: its own presence, any online (or inactive)
-        // HID owner, and whether Bluetooth was previously the visible source.
+
         let mut cached: BTreeMap<_, _> = snapshot
             .iter()
             .filter_map(|state| {
@@ -942,8 +869,7 @@ impl Device {
                 *was_visible = true;
             }
         }
-        // A live source wins; if both are inactive, keep the previous choice
-        // until its own grace ends rather than switching to another stale row.
+
         cached.retain(|_, (presence, hid, was_visible)| {
             *hid != Some(true) && (*presence == Presence::Online || hid.is_none() || *was_visible)
         });
@@ -967,7 +893,6 @@ impl Device {
     }
 }
 
-/// `path` up to its first NUL, lowercased, so paths compare case-insensitively.
 fn path_key(path: &[u16]) -> String {
     let end = path
         .iter()
@@ -976,9 +901,6 @@ fn path_key(path: &[u16]) -> String {
     String::from_utf16_lossy(&path[..end]).to_lowercase()
 }
 
-/// The product string cached under `key`, read with `read` when missing. An empty string
-/// (the read failed) is not cached: HID++ receiver detection depends on the product
-/// string, so the next arrival asks again.
 fn cached_product(
     products: &mut HashMap<String, String>,
     key: String,
@@ -994,105 +916,61 @@ fn cached_product(
     product
 }
 
-/// How long an active container found silent first waits before it is looked at again: a
-/// pause between two tracks must not cost a whole activity gap.
 const SILENT_RECHECK_MS: Ms = 15_000;
 
-/// The longest wait between two looks at an active but silent container, such as one whose
-/// session a paused app or a voice chat keeps open: the PRO X Wireless activity gap.
 const SILENT_RECHECK_MAX_MS: Ms = 300_000;
 
-/// The lowest peak level (linear, full scale 1.0) that counts as audio playing: -60 dBFS.
-/// A paused player can keep its stream open and feed it digital near-silence; in the owner's
-/// hardware session a paused headset endpoint metered about 1.6e-6 (-115 dBFS), and `> 0.0`
-/// counted that as playing, so the headset was read every 5 minutes while paused.
 const AUDIBLE_PEAK: f32 = 0.001;
 
-/// Whether a metered `peak` (`None` when it could not be metered) means audio is playing.
 fn audible(peak: Option<f32>) -> bool {
     peak.is_some_and(|level| level >= AUDIBLE_PEAK)
 }
 
-/// Whether a device may be handed an activity input at `now`: its container has an active
-/// audio session (`active`), its endpoints play something ([`audible`] `peak`) and the
-/// scheduler would grant it (`ready_at` reached; `None` when ineligible for audio).
 fn activity_due(ready_at: Option<Ms>, now: Ms, active: bool, peak: Option<f32>) -> bool {
     active && audible(peak) && ready_at.is_some_and(|at| now >= at)
 }
 
-/// What to do with a group whose read just failed.
 #[derive(Debug, PartialEq, Eq)]
 enum AfterFailure {
-    /// Re-enumerate; the group is reopened if still present and admitted.
     Reopen,
-    /// Leave the group closed until the next arrival, resume or refresh; the reopen cap
-    /// may hold it back longer.
+
     StayClosed,
 }
 
-/// Whether a rescan may open a group now.
 #[derive(Debug, PartialEq, Eq)]
 enum Admission {
     Open,
-    /// Closed for failing until the next arrival, resume or refresh.
+
     Closed,
-    /// Held back by the reopen cap until this time, or until a resume or refresh.
+
     HeldUntil(Ms),
 }
 
-/// The most times [`ReadFailureGuard`] lets one group be reopened within [`REOPEN_WINDOW`].
 const REOPEN_LIMIT: usize = 3;
 
-/// The sliding window, in milliseconds, over which [`REOPEN_LIMIT`] applies.
 const REOPEN_WINDOW: Ms = 60_000;
 
-/// Whether `at` lies within the [`REOPEN_WINDOW`] ending at `now`.
 fn in_window(at: Ms, now: Ms) -> bool {
     now.saturating_sub(at) < REOPEN_WINDOW
 }
 
-/// Decides per group, keyed by path set, whether a rescan may open a group that failed.
-///
-/// - A read failure reopens the group unless the previous failure of the same group was
-///   not followed by a report from it, or the group was already reopened [`REOPEN_LIMIT`]
-///   times within the last [`REOPEN_WINDOW`]; then the group stays closed until the next
-///   arrival ([`on_arrival`]), resume or refresh ([`clear`]).
-/// - Removing an open group counts as a failure for the window, though not towards the
-///   back-to-back rule, so the cap does not depend on whether a device's removal or its
-///   read failure is handled first.
-/// - Opening after a failure or removal in the window counts as a reopen ([`on_open`]);
-///   changing a still-present group's selection does not. While the window holds
-///   [`REOPEN_LIMIT`] reopens, the group is held back ([`admission`]) until the oldest of
-///   them leaves the window, when the device thread rescans once, or until a resume or refresh.
-///   An arrival does not lift this, so a device that re-enumerates after each failure is
-///   not reopened in a loop, and one replugged more than [`REOPEN_LIMIT`] times a minute
-///   waits for the window.
-/// - A group with no failure or removal in the window is always opened.
-///
-/// [`on_arrival`]: ReadFailureGuard::on_arrival
-/// [`clear`]: ReadFailureGuard::clear
-/// [`on_open`]: ReadFailureGuard::on_open
-/// [`admission`]: ReadFailureGuard::admission
 #[derive(Default)]
 struct ReadFailureGuard {
     groups: HashMap<PathSet, Failures>,
 }
 
-/// One group's failures and reopens since the guard was last cleared.
 #[derive(Default)]
 struct Failures {
-    /// When its read last failed or it was last removed while open.
     failed_at: Ms,
-    /// Its read failed and it reported nothing since.
+
     pending: bool,
-    /// Kept closed until the next arrival, resume or refresh.
+
     closed: bool,
-    /// When it was reopened, oldest first; those outside the window are pruned lazily.
+
     reopens: Vec<Ms>,
 }
 
 impl Failures {
-    /// The reopens within the window ending at `now`.
     fn recent_reopens(&self, now: Ms) -> &[Ms] {
         let start = self
             .reopens
@@ -1104,7 +982,6 @@ impl Failures {
 }
 
 impl ReadFailureGuard {
-    /// The group read normally: its next failure counts as the first again.
     fn on_report(&mut self, paths: &PathSet) {
         if let Some(failures) = self.groups.get_mut(paths) {
             failures.pending = false;
@@ -1123,7 +1000,6 @@ impl ReadFailureGuard {
         }
     }
 
-    /// An open group was removed.
     fn on_removed(&mut self, paths: PathSet, now: Ms) {
         self.groups.entry(paths).or_default().failed_at = now;
     }
@@ -1142,7 +1018,6 @@ impl ReadFailureGuard {
         }
     }
 
-    /// The group was opened: a reopen if it failed or was removed within the window.
     fn on_open(&mut self, paths: &PathSet, now: Ms) {
         if let Some(failures) = self.groups.get_mut(paths)
             && in_window(failures.failed_at, now)
@@ -1152,8 +1027,6 @@ impl ReadFailureGuard {
         }
     }
 
-    /// An interface arrived: groups closed for failing may be opened again, except those
-    /// the reopen cap holds back. Forgets groups with nothing left in the window.
     fn on_arrival(&mut self, now: Ms) {
         self.groups.retain(|_, failures| {
             failures.pending = false;
@@ -1166,7 +1039,6 @@ impl ReadFailureGuard {
         });
     }
 
-    /// Forgets every failure and reopen: every group may be opened.
     fn clear(&mut self) {
         self.groups.clear();
     }
@@ -1205,7 +1077,6 @@ mod tests {
         assert_eq!(path_key(&unterminated), "abc");
     }
 
-    /// A rescan opens `group` at `at`.
     fn reopen(guard: &mut ReadFailureGuard, group: &PathSet, at: Ms) {
         assert_eq!(
             guard.admission(group, at),
@@ -1215,7 +1086,6 @@ mod tests {
         guard.on_open(group, at);
     }
 
-    /// A read of `group` fails at `at`, the rescan reopens it and it reads normally again.
     fn fail_and_reopen(guard: &mut ReadFailureGuard, group: &PathSet, at: Ms) {
         assert_eq!(guard.on_failure(group.clone(), at), AfterFailure::Reopen);
         reopen(guard, group, at);
@@ -1325,8 +1195,6 @@ mod tests {
         }
     }
 
-    /// A device that re-enumerates after each failure: the failure's rescan finds it gone,
-    /// then its arrival a second later opens it if admitted.
     fn fail_and_rearrive(guard: &mut ReadFailureGuard, group: &PathSet, at: Ms) -> Admission {
         guard.on_failure(group.clone(), at);
         guard.on_arrival(at + 1_000);
@@ -1345,7 +1213,7 @@ mod tests {
             let admission = fail_and_rearrive(&mut guard, &group, at);
             assert_eq!(admission, Admission::Open, "refused at {at}");
         }
-        // Held back until the reopen at 1 s leaves the window.
+
         let held = Admission::HeldUntil(61_000);
         assert_eq!(fail_and_rearrive(&mut guard, &group, 6_000), held);
         guard.on_arrival(59_000);
@@ -1417,8 +1285,6 @@ mod tests {
         assert!(guard.groups.is_empty());
     }
 
-    /// A device whose PRO X Wireless dongle collection is served by a fresh pipe, with its
-    /// product string cached so that nothing but the open touches the single-instance pipe.
     fn dongle_device() -> (Device, Server, HidInterface, PathSet) {
         let (server, pipe) = Server::new(PIPE_ACCESS_DUPLEX);
         let hidpp = dongle_member(pipe, 0xFF43, 0x0202, 20);
@@ -1429,7 +1295,6 @@ mod tests {
         (device, server, hidpp, paths)
     }
 
-    /// Caps `paths` with reopens at `base` + 1, 3 and 5 s and a failure at `base` + 6 s.
     fn cap(guard: &mut ReadFailureGuard, paths: &PathSet, base: Ms) {
         for at in [0, 2_000, 4_000] {
             assert_eq!(fail_and_rearrive(guard, paths, base + at), Admission::Open);
@@ -1467,7 +1332,6 @@ mod tests {
         assert_eq!(device.groups.len(), 1);
     }
 
-    /// A trace appending to a fresh file of its own, and that file's path.
     fn temp_trace(name: &str) -> (Trace, std::path::PathBuf) {
         let path = std::env::temp_dir().join(format!(
             "batterysight-test-{name}-{}.log",
@@ -1488,7 +1352,7 @@ mod tests {
         device.guard.on_arrival(base + 7_000);
 
         device.apply_scan(Some(vec![hidpp.clone()]), base + 7_000);
-        // Still held at the next scan: no second line.
+
         device.apply_scan(Some(vec![hidpp.clone()]), base + 8_000);
         let release = base + 61_000;
         assert!(device.release_due(release));
@@ -1497,7 +1361,7 @@ mod tests {
 
         let text = std::fs::read_to_string(&log).unwrap();
         let _ = std::fs::remove_file(&log);
-        // The reopened group's arrival ping is traced too: only the cap's lines matter here.
+
         let words: Vec<Vec<&str>> = text
             .lines()
             .map(|line| line.split(' ').skip(1).collect::<Vec<_>>())
@@ -1559,7 +1423,6 @@ mod tests {
             }],
         };
 
-        // The ping (to a collection that is not open) goes unanswered.
         device.feed(HubInput::GroupArrived(group), 0);
         device.feed(HubInput::Tick, 4_000);
 
@@ -1656,7 +1519,6 @@ mod tests {
         }
     }
 
-    /// A collection of the PRO X Wireless dongle (046D:0ABA) served by a named pipe.
     fn dongle_member(pipe: HidInterface, usage_page: u16, usage: u16, len: u16) -> HidInterface {
         HidInterface {
             path: pipe.path,
@@ -1686,7 +1548,7 @@ mod tests {
         let consumer = dongle_member(consumer, 0x000C, 0x0001, 3);
         let (hidpp_id, consumer_id) = (hidpp.collection.id, consumer.collection.id);
         let mut device = device();
-        // A single-instance pipe takes one open only: keep `product_string` off the pipes.
+
         for member in [&hidpp, &consumer] {
             let product = "PRO X Wireless Gaming Headset".to_owned();
             device.products.insert(path_key(&member.path), product);
@@ -1741,7 +1603,6 @@ send = { interface = 4, usage = 1, output_len = 7 }
         assert_eq!(device.groups.len(), 1);
         assert_eq!(device.groups[0].collections, ids);
 
-        // Both handles open, but only RX issues an input read.
         tx_server.send(&[0x10, 1]);
         rx_server.send(&[0x11, 2]);
         let now = now_ms();
@@ -1775,8 +1636,7 @@ receive = { usage_page = 0xFF43, usage = 0x0202, product = "Gaming Headset" }
         )
         .unwrap();
         device.hub = Hub::new(catalog, Policy::default());
-        // The legacy HID++ name in dongle_device() matches the text, but the synthetic
-        // pipe has no PnP node and thus no trusted cached product for selection.
+
         device.apply_scan(Some(vec![hidpp]), now_ms());
         assert!(device.groups.is_empty());
         assert!(!device.reactor.write(id, &[0x11]));
@@ -1824,7 +1684,6 @@ receive = { usage_page = 0xFF43, usage = 0x0202, product = "Gaming Headset" }
         );
         assert_eq!(device.groups[0].collections, [id]);
 
-        // OpenMouse VT9 Pro 1st-gen 7-byte heartbeat, over a local pipe, not HID.
         let status = [0xBB, 0xB0, 0x51, 0x20, 3, 1, 98];
         rx_server.send(&status);
         let now = now_ms();
@@ -1882,7 +1741,7 @@ receive = { usage_page = 0xFF43, usage = 0x0202, product = "Gaming Headset" }
         let old_id = device.groups[0].id;
         let old_collection = old.collection.id;
         let paths = device.groups[0].paths.clone();
-        // Previous real failures may have spent the budget while the device is now open.
+
         cap(&mut device.guard, &paths, base);
         let reopen_log = device.guard.groups[&paths].reopens.clone();
 
@@ -1942,8 +1801,6 @@ receive = { usage_page = 0xFF43, usage = 0x0202, product = "Alpha" }
             "fresh IDs must not reopen handles"
         );
 
-        // A single-instance named pipe needs the server end reset to allow a new client.
-        // Do not deliver a disconnect event to runtime: the physical scan is unchanged.
         server.listen_again();
         product_scan(&mut device, &hidpp, Some("Cached Beta"), base + 2);
         assert_ne!(device.groups[0].id, old);
@@ -2022,11 +1879,11 @@ receive = { usage_page = 0xFF43, usage = 0x0202, product = "Alpha" }
         device.guard.on_arrival(base + 7_000);
         product_scan(&mut device, &hidpp, None, base + 7_001);
         drop(server);
-        // The one metadata replacement attempt is allowed, but its handle cannot open.
+
         product_scan(&mut device, &hidpp, Some("Alpha"), base + 7_002);
         assert!(device.groups.is_empty());
         assert_eq!(device.release_at, None);
-        // Only real I/O admission rules apply to subsequent attempts.
+
         product_scan(&mut device, &hidpp, Some("Alpha"), base + 7_003);
         assert!(device.groups.is_empty());
         assert_eq!(device.release_at, Some(base + 1_000 + REOPEN_WINDOW));
@@ -2093,7 +1950,7 @@ receive = { usage_page = 0xFF43, usage = 0x0202, product = "Alpha" }
     fn activity_due_needs_audible_audio_and_a_ready_device() {
         assert!(!activity_due(Some(0), 0, false, Some(0.2)), "inactive");
         assert!(!activity_due(Some(0), 0, true, Some(0.0)), "silent");
-        // Owner session: a paused player left the headset endpoint at ~1.6e-6 (-115 dBFS).
+
         assert!(
             !activity_due(Some(0), 0, true, Some(1.6e-6)),
             "near-silence"
@@ -2109,11 +1966,8 @@ receive = { usage_page = 0xFF43, usage = 0x0202, product = "Alpha" }
         assert!(activity_due(Some(300_000), 300_000, true, Some(0.2)));
     }
 
-    /// The activity gap the fake headset registers with.
     const GAP: Ms = 300_000;
 
-    /// Registers `key` with `caps` and `presence` on its arrival grant and records every
-    /// grant's trigger.
     struct Registering {
         key: DeviceKey,
         caps: Capabilities,
@@ -2172,7 +2026,7 @@ receive = { usage_page = 0xFF43, usage = 0x0202, product = "Alpha" }
             connected: true,
             level: Some(72),
         };
-        // Merely opening an unrelated group cannot hide this cache entry.
+
         let empty = [3; 16];
         device
             .groups
@@ -2210,8 +2064,7 @@ receive = { usage_page = 0xFF43, usage = 0x0202, product = "Alpha" }
         );
         assert_eq!(states[0].updated_ms, 10);
         drop(states);
-        // Bluetooth was the last visible source. A stale HID grace entry cannot
-        // replace it when the cache now reports a disconnect.
+
         device.apply_bluetooth_scan(Ok(vec![observation(empty)]), now_ms());
         let states = device.states.lock().unwrap();
         let last = &states[0];
@@ -2247,7 +2100,7 @@ receive = { usage_page = 0xFF43, usage = 0x0202, product = "Alpha" }
         device.feed(HubInput::Tick, 60_020);
         assert_eq!(device.states.lock().unwrap()[0].presence, Presence::Online);
         device.apply_bluetooth_scan(scan(false, None), 60_021);
-        // The grace cannot be extended even if the scan runs at expiry before Tick.
+
         device.apply_bluetooth_scan(scan(true, None), 120_021);
         device.feed(HubInput::Tick, 120_021);
         device.apply_bluetooth_scan(scan(true, None), 120_022);
@@ -2259,9 +2112,6 @@ receive = { usage_page = 0xFF43, usage = 0x0202, product = "Alpha" }
 
     type Grants = Rc<RefCell<Vec<Trigger>>>;
 
-    /// A device with a headset (group 1, read on activity, registered with
-    /// `headset_presence`) and a mouse that pushes its battery (group 2), each in its own
-    /// container, both registered at 0 with audio playing to both; and their grant logs.
     fn audio_device(headset_presence: Option<Presence>) -> (Device, Grants, Grants) {
         activity_device(
             headset_presence,
@@ -2328,7 +2178,6 @@ receive = { usage_page = 0xFF43, usage = 0x0202, product = "Alpha" }
         (device, headset_grants, mouse_grants)
     }
 
-    /// A peak meter for the headset's container only: the mouse is never a candidate.
     fn headset_peak(level: f32) -> impl Fn(&ContainerId) -> Option<f32> {
         move |container| {
             assert_eq!(
@@ -2342,11 +2191,10 @@ receive = { usage_page = 0xFF43, usage = 0x0202, product = "Alpha" }
     #[test]
     fn audio_activity_reads_audible_devices_that_do_not_push() {
         let (mut device, headset_grants, mouse_grants) = audio_device(None);
-        // Registration read the battery: audio already playing waits the gap.
+
         assert_eq!(device.deadline(), Some(GAP));
         device.check_activity(GAP - 1, |_| panic!("checked before the gap"));
 
-        // Silent: looked at again after 15 s, doubling up to 5 min.
         let mut at = GAP;
         for wait in [15_000, 30_000, 60_000, 120_000, 240_000, 300_000, 300_000] {
             device.check_activity(at, headset_peak(0.0));
@@ -2361,15 +2209,13 @@ receive = { usage_page = 0xFF43, usage = 0x0202, product = "Alpha" }
             [Trigger::Arrival, Trigger::Activity]
         );
         assert_eq!(*mouse_grants.borrow(), [Trigger::Arrival]);
-        // The first read after registration came at the minimum; the default gap follows.
+
         assert_eq!(device.deadline(), Some(at + DEFAULT_INTERVAL_MS));
 
-        // An audible check reset the back-off.
         let next = at + DEFAULT_INTERVAL_MS;
         device.check_activity(next, headset_peak(0.0));
         assert_eq!(device.deadline(), Some(next + 15_000));
 
-        // Audio stops: nothing wakes the device thread any more.
         for container in [HEADSET, MOUSE] {
             let idle = OsEvent::AudioActive {
                 container,
@@ -2400,7 +2246,7 @@ receive = { usage_page = 0xFF43, usage = 0x0202, product = "Alpha" }
     #[test]
     fn near_silence_backs_off_and_reads_nothing() {
         let (mut device, headset_grants, _) = audio_device(None);
-        // Owner session: a paused player kept a stream open at ~1.6e-6 (-115 dBFS).
+
         device.check_activity(GAP, headset_peak(1.6e-6));
         device.check_activity(GAP + 15_000, headset_peak(1.6e-6));
         assert_eq!(device.deadline(), Some(GAP + 45_000), "silent back-off");

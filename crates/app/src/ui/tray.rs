@@ -1,9 +1,3 @@
-//! Tray-icon fallback: one notification-area icon per device, or one placeholder icon when
-//! there is none, so the menu stays reachable.
-//!
-//! Runs on the UI thread. `Shell_NotifyIconW` is one of the bounded Explorer calls allowed
-//! on that thread (measured at up to 32 ms during an Explorer restart).
-
 use batterysight_core::model::DeviceKey;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
@@ -17,26 +11,22 @@ use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON, SM_CXSMICON};
 use super::render;
 use super::{DeviceView, WM_APP_TRAY};
 
-/// Tooltip of the placeholder icon.
 const NO_DEVICES: &str = "BatterySight — no devices";
 
-/// The icons this process shows, in view order; icon `i` has id `i + 1`.
 pub struct Tray {
     shell: NotifyArea,
     icons: Vec<Icon>,
 }
 
 struct Icon {
-    /// What the icon shows; `None` for the placeholder.
     view: Option<DeviceView>,
     light: bool,
     handle: HICON,
-    /// Whether the current Explorer has the icon.
+
     added: bool,
 }
 
 impl Tray {
-    /// No icons yet; [`Tray::show`] adds them.
     pub fn new(host: HWND) -> Tray {
         Tray {
             shell: NotifyArea { host },
@@ -44,12 +34,10 @@ impl Tray {
         }
     }
 
-    /// Makes the icons match `views` (see [`sync`]).
     pub fn show(&mut self, views: &[DeviceView], light: bool) {
         sync(&mut self.icons, &mut self.shell, views, light);
     }
 
-    /// After `TaskbarCreated`: the new Explorer has none of our icons.
     pub fn readd(&mut self, views: &[DeviceView], light: bool) {
         for icon in &mut self.icons {
             icon.added = false;
@@ -57,12 +45,10 @@ impl Tray {
         self.show(views, light);
     }
 
-    /// Removes every icon.
     pub fn remove(&mut self) {
         remove_all(&mut self.icons, &mut self.shell);
     }
 
-    /// The id of the icon that shows the device `key`, if the notification area has it.
     pub fn icon_id(&self, key: &DeviceKey) -> Option<u32> {
         icon_id(&self.icons, key)
     }
@@ -74,28 +60,23 @@ impl Drop for Tray {
     }
 }
 
-/// What [`sync`] asks of the notification area.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
-    /// Add the icon (and set its version).
     Add,
     Modify,
-    /// Change the tooltip only (the icon is unchanged).
+
     Tip,
     Delete,
 }
 
-/// Drawing and showing icons; [`NotifyArea`] in the app.
 pub(super) trait Shell {
     fn render(&mut self, view: Option<&DeviceView>, light: bool) -> Option<HICON>;
     fn notify(&mut self, action: Action, id: u32, content: Option<(HICON, &str)>) -> bool;
-    /// Shows a warning balloon (a toast on Windows 10 and 11) from icon `id`.
+
     fn balloon(&mut self, id: u32, title: &str, text: &str) -> bool;
     fn destroy(&mut self, icon: HICON);
 }
 
-/// Makes `icons` match `views`: changed icons are redrawn, missing ones added, surplus ones
-/// removed; an icon whose tooltip alone changed gets the new tooltip only.
 fn sync(icons: &mut Vec<Icon>, shell: &mut impl Shell, views: &[DeviceView], light: bool) {
     let wanted: Vec<Option<&DeviceView>> = if views.is_empty() {
         vec![None]
@@ -121,8 +102,6 @@ fn sync(icons: &mut Vec<Icon>, shell: &mut impl Shell, views: &[DeviceView], lig
         let redraw =
             !current.is_some_and(|c| c.light == light && looks_alike(c.view.as_ref(), view));
         if redraw {
-            // Icon `i` must sit at index `i`: one that cannot be drawn ends the pass, so no
-            // later icon takes its place (the next change tries again).
             let Some(handle) = shell.render(view, light) else {
                 break;
             };
@@ -156,8 +135,6 @@ fn sync(icons: &mut Vec<Icon>, shell: &mut impl Shell, views: &[DeviceView], lig
     }
 }
 
-/// Whether two icons' views draw alike (their tooltips aside); both `None` is the
-/// placeholder.
 fn looks_alike(a: Option<&DeviceView>, b: Option<&DeviceView>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => a.looks_like(b),
@@ -182,7 +159,6 @@ fn icon_id(icons: &[Icon], key: &DeviceKey) -> Option<u32> {
     Some(at as u32 + 1)
 }
 
-/// The real notification area, with icons for `host`.
 pub(super) struct NotifyArea {
     pub(super) host: HWND,
 }
@@ -209,19 +185,18 @@ impl Shell for NotifyArea {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: self.host,
             uID: id,
-            // NIF_SHOWTIP again: a call without it turns the icon's tooltip off.
+
             uFlags: NIF_INFO | NIF_SHOWTIP,
             dwInfoFlags: NIIF_WARNING,
             ..Default::default()
         };
         copy_wide(&mut data.szInfoTitle, title);
         copy_wide(&mut data.szInfo, text);
-        // SAFETY: `data` outlives the call.
+
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool()
     }
 
     fn destroy(&mut self, icon: HICON) {
-        // SAFETY: the icon was created by `render::tray_icon` and is no longer shown.
         let _ = unsafe { DestroyIcon(icon) };
     }
 }
@@ -248,33 +223,30 @@ impl NotifyArea {
         if action == NIM_SETVERSION {
             data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
         }
-        // SAFETY: `data` outlives the call.
+
         unsafe { Shell_NotifyIconW(action, &data) }.as_bool()
     }
 
-    /// Changes icon `id`'s tooltip only.
     fn shell_notify_tip(&self, id: u32, tip: &str) -> bool {
         let mut data = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: self.host,
             uID: id,
-            // NIF_SHOWTIP again: a call without it turns the icon's tooltip off.
+
             uFlags: NIF_TIP | NIF_SHOWTIP,
             ..Default::default()
         };
         set_tip(&mut data.szTip, tip);
-        // SAFETY: `data` outlives the call.
+
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool()
     }
 }
 
-/// Copies `tip` into `szTip`, cut to fit ([`fit_tip`]).
 fn set_tip(dst: &mut [u16], tip: &str) {
     let room = dst.len().saturating_sub(1);
     copy_wide(dst, &fit_tip(tip, room));
 }
 
-/// Copies `s` into the fixed buffer `dst`, truncated to keep its terminating NUL.
 fn copy_wide(dst: &mut [u16], s: &str) {
     let room = dst.len().saturating_sub(1);
     for (d, c) in dst[..room].iter_mut().zip(s.encode_utf16()) {
@@ -282,9 +254,6 @@ fn copy_wide(dst: &mut [u16], s: &str) {
     }
 }
 
-/// `tip` in at most `room` UTF-16 units: a tooltip too long has the device's name cut (it
-/// ends in "…"), so its level after the name's " · " and the line below, with the time
-/// left, stay.
 fn fit_tip(tip: &str, room: usize) -> String {
     if tip.encode_utf16().count() <= room {
         return tip.to_owned();
@@ -294,7 +263,7 @@ fn fit_tip(tip: &str, room: usize) -> String {
         return tip.to_owned();
     };
     let (name, kept) = tip.split_at(name_end);
-    // The name's room: everything but what is kept and the "…".
+
     let Some(name_room) = room.checked_sub(kept.encode_utf16().count() + 1) else {
         return tip.to_owned();
     };
@@ -312,9 +281,7 @@ fn fit_tip(tip: &str, room: usize) -> String {
     out
 }
 
-/// Small-icon size at the system DPI, the DPI the notification area uses.
 fn icon_size() -> i32 {
-    // SAFETY: no pointers involved.
     unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()) }.max(16)
 }
 
@@ -328,15 +295,13 @@ pub(super) mod tests {
     };
     use batterysight_core::settings::Settings;
 
-    /// Records calls; icons are numbered handles; `fail` lists views that cannot be drawn;
-    /// the notification area refuses every call for the icon ids in `refused`.
     #[derive(Default)]
     pub(in crate::ui) struct FakeShell {
         pub(in crate::ui) fail: Vec<String>,
         pub(in crate::ui) refused: Vec<u32>,
         pub(in crate::ui) next: usize,
         pub(in crate::ui) calls: Vec<(Action, u32, Option<String>)>,
-        /// Balloons shown: icon id and text.
+
         pub(in crate::ui) balloons: Vec<(u32, String)>,
         pub(in crate::ui) destroyed: Vec<usize>,
     }
@@ -373,7 +338,6 @@ pub(super) mod tests {
         keyed("M", text)
     }
 
-    /// A view of device `key` showing `text`.
     pub(in crate::ui) fn keyed(key: &str, text: &str) -> DeviceView {
         DeviceView {
             key: DeviceKey(key.into()),
@@ -400,7 +364,7 @@ pub(super) mod tests {
         );
         assert_eq!(icon_id(&icons, &DeviceKey("B".into())), Some(2));
         assert_eq!(icon_id(&icons, &DeviceKey("C".into())), None);
-        // An icon the notification area does not have cannot carry a balloon.
+
         icons[0].added = false;
         assert_eq!(icon_id(&icons, &DeviceKey("A".into())), None);
     }
@@ -427,7 +391,7 @@ pub(super) mod tests {
         settings.set_hidden(&DeviceKey("A".into()), true);
         settings.set_hidden(&DeviceKey("B".into()), true);
         let views = super::super::views(&states, &settings, None);
-        // The widget draws its own placeholder for no views (`render::widget_strip`).
+
         assert!(views.is_empty());
         let mut shell = FakeShell::default();
         let mut icons = Vec::new();
@@ -471,7 +435,7 @@ pub(super) mod tests {
         sync(&mut icons, &mut shell, &[view("10%"), view("20%")], false);
         assert!(icons.is_empty());
         assert!(shell.calls.is_empty());
-        // Next pass, drawable again: both icons, at their own ids.
+
         shell.fail.clear();
         sync(&mut icons, &mut shell, &[view("10%"), view("20%")], false);
         assert_eq!(shell.calls.iter().map(|c| c.1).collect::<Vec<_>>(), [1, 2]);
@@ -511,11 +475,11 @@ pub(super) mod tests {
                 (Action::Tip, 1, Some("M — 10%, later".into())),
             ]
         );
-        // Not drawn again.
+
         assert_eq!(shell.next, 1);
         assert!(shell.destroyed.is_empty());
         assert_eq!(icons[0].view.as_ref(), Some(&aged));
-        // Unchanged since: nothing to do.
+
         sync(&mut icons, &mut shell, &[aged], false);
         assert_eq!(shell.calls.len(), 2);
     }
@@ -524,13 +488,13 @@ pub(super) mod tests {
     fn a_long_name_is_cut_to_keep_the_level_and_time_left() {
         let tip = |name: &str| format!("{name} · 80%\n3 min ago · about 9 h left");
         let rest = " · 80%\n3 min ago · about 9 h left".encode_utf16().count();
-        // Fits: unchanged.
+
         assert_eq!(fit_tip(&tip("G305"), 127), tip("G305"));
         let long = "N".repeat(200);
         let fitted = fit_tip(&tip(&long), 127);
         assert_eq!(fitted.encode_utf16().count(), 127);
         assert_eq!(fitted, tip(&format!("{}…", "N".repeat(127 - rest - 1))));
-        // A character outside the BMP (two units) is not split.
+
         let emoji = "😀".repeat(100);
         let fitted = fit_tip(&tip(&emoji), 127);
         assert!(fitted.encode_utf16().count() <= 127);
