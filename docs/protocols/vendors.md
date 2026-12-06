@@ -73,6 +73,16 @@
 - Sends only zero-padded `[0xC9, 0x64]` (`BytePattern::ZeroPadded`, never `0xC8`, audible `0xCA`, or `0xFF`) once 100 ms (`SETTLE_MS`) after arrival, on `Resume`, and on `RefreshNow`, relying on unsolicited `0x64` input reports otherwise (zero idle polling).
 - Decodes 5-byte `0x64` input reports: low 7 bits of `[2]` = percent (`0..=100`, bit 7 is mic boom), `[3]` = connection (`16` wired, `177` wireless, `49`/`51`/`52` disconnected), `[4]` = status (`0` disconnected, `1..=3` discharging, `4` full = `100%`, `5` charging — omits the raw level while charging because firmware over-reports by ~54 points).
 
+## Compx / Kysona 17-byte Mice
+
+`crates/core/src/engines/compx17.rs` implements `Compx17Engine` for Compx/Nordic 17-byte wireless gaming mice (`interface = 1`, `FF02:0002`, 17-byte input/output report ID `0x08`).
+
+- Strictly allowlists only two exact 17-byte output frames (`BytePattern::Exact`): dongle-local online probe (`08 03 ... 4A`) and battery read (`08 04 ... 49`). Never sends `0x02` driver status, `0x07` flash write, `0x09` factory reset, or `0x0F` profile writes.
+- Every input frame must start with `0x08`, carry status byte `[2] == 0`, and satisfy `bytes[16] == 0x55u8.wrapping_sub(sum(bytes[0..16]))`.
+- Online probe (`0x03`) always runs first: `[6] == 0` marks a registered mouse `Presence::Asleep` without issuing `0x04`; `[6] == 1 && [10] == 0` advances to `0x04`.
+- Battery reply (`0x04`) decodes `[6]` (0–100%), `[7]` (0/1 external power -> `Discharging`/`Charging`/`Full`), and big-endian millivolts `[8..10]` when within `2500..=5000` mV. Receiver replies with `0%` and `connected == 0` are dropped as unreachable sentinels so cached readings are preserved.
+- Unsolicited `0x0A` power-change events (`[6] == 0x40`) emit `Action::Awake`, letting the scheduler trigger a read with a 60-second minimum gap (`MIN_QUERY_GAP_MS`); DPI (`0x01`) and profile (`0x04`) events are ignored.
+
 ## System Path Parsing
 
 `crates/win/src/system/mod.rs` classifies HID device paths purely from Configuration Manager path strings without opening any device:

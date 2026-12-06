@@ -43,8 +43,9 @@
 | Microsoft | Xbox controllers on the Xbox Wireless Adapter | Untested |
 | SteelSeries | Arctis Nova 7, Nova 5, Nova 3P/3X, Arctis 7+, GameBuds, Nova Pro Wireless, Nova Pro Omni, Nova Elite | Untested |
 | HyperX | Cloud III, Cloud II Core, Cloud Alpha, Cloud Alpha 2 (Wireless), Pulsefire Haste 2 Wireless | Untested |
-| Pulsar | Mice on Fusion2 1K/8K and Feinmann 8K dongles | Untested |
+| Pulsar | Mice on Fusion2 1K/8K and Feinmann 8K dongles, plus X2 V2/X2H/X2A/Xlite V3/X2 CrazyLight | Untested |
 | Rapoo | VT7, VT2 Pro Max, VT9 Pro V2, VT1 SE, VT7 SE, VT9 Pro, VT3 Pro | Untested |
+| Compx 17-byte mice | Kysona M600, VXE Dragonfly R1 Pro, ATK VXE R1 SE+/A9 Ultimate, LAMZU Atlantis Mini 4K, Hitscan Hyperlight, Redragon M991, Scyrox V6/V8, Cougar | Untested |
 
 **Untested** devices are built from public protocol documentation but not yet tried on the hardware. Own one? Please [tell us how it goes](https://github.com/hani64/BatterySight/issues/new/choose). Missing yours? [Ask for it](https://github.com/hani64/BatterySight/issues/new/choose).
 
@@ -78,6 +79,7 @@
 | Pulsar Feinmann 8K | Receiver, 3710: 5404 | Asked only when found, on resume, "Refresh now" |
 | Rapoo VT7, VT2 Pro Max, VT9 Pro V2, VT1 SE, VT7 SE, VT9 Pro (1st gen, 185A), VT3 Pro | Receiver/cable, 24AE: 1413/4613, 1423, 14A9/46A9, 1A11/4A11, 1A00/4A00, 1205, 185A, 1215/4415 | Never asked: listens to the status the mouse sends while used; asleep after 60 s without one. No charging state |
 | Corsair Void / Void Pro / Void Elite Wireless, HS70 / HS70 Pro Wireless | Dongle, 1B1C: 0A14, 0A16, 0A1A, 0A2B, 0A38, 0A4F, 0A51, 0A55, 0A75, 1B23, 1B27 | Headset pushes `0x64` status; asked once when found, on resume, and "Refresh now" (charging hides inflated raw level until full) |
+| Compx 17-byte wireless mice (Pulsar X2 V2/X2H/X2A/Xlite V3/X2 CrazyLight, Kysona M600, VXE Dragonfly R1 Pro, ATK VXE R1 SE+/A9 Ultimate, LAMZU Atlantis Mini 4K, Hitscan Hyperlight, Redragon M991, Scyrox V6/V8, Cougar) | Receiver/cable, 3554/3710/373B/3770 (`compx.toml`) | Dongle-local online check (`08 03`) before battery read (`08 04`) when found, on resume, "Refresh now", and on unsolicited `08 0A ... 40` power events (min 1 min gap) |
 
 </details>
 

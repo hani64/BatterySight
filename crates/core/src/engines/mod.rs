@@ -1,3 +1,4 @@
+mod compx17;
 mod corsair_void;
 pub mod hidpp;
 mod hyperx;
@@ -10,6 +11,7 @@ use crate::engine::Engine;
 use crate::hid::{Collection, CollectionId, CollectionRole, GroupId, HidGroup};
 use crate::model::DeviceKey;
 
+use compx17::Compx17Engine;
 use corsair_void::CorsairVoidEngine;
 use hidpp::HidppEngine;
 use hyperx::HyperxEngine;
@@ -53,6 +55,10 @@ enum Roles {
         command: CollectionId,
         report_id: u8,
     },
+    Compx17 {
+        command: CollectionId,
+        report_id: u8,
+    },
 }
 
 impl Selection {
@@ -63,7 +69,9 @@ impl Selection {
             Roles::Steelseries {
                 command, events, ..
             } => id == *command || Some(id) == *events,
-            Roles::Hyperx { command, .. } | Roles::CorsairVoid { command, .. } => id == *command,
+            Roles::Hyperx { command, .. }
+            | Roles::CorsairVoid { command, .. }
+            | Roles::Compx17 { command, .. } => id == *command,
             Roles::Sonix { events, .. } => Some(id) == *events,
         }
     }
@@ -84,6 +92,7 @@ impl Selection {
             Roles::Hyperx { .. } => EngineKind::Hyperx,
             Roles::Sonix { .. } => EngineKind::Sonix,
             Roles::CorsairVoid { .. } => EngineKind::CorsairVoid,
+            Roles::Compx17 { .. } => EngineKind::Compx17,
         }
     }
 
@@ -96,7 +105,8 @@ impl Selection {
             Roles::Hidpp { report_id, .. }
             | Roles::Steelseries { report_id, .. }
             | Roles::Hyperx { report_id, .. }
-            | Roles::CorsairVoid { report_id, .. } => Some(report_id),
+            | Roles::CorsairVoid { report_id, .. }
+            | Roles::Compx17 { report_id, .. } => Some(report_id),
             Roles::Sonix { .. } => Some(sonix::FEATURE_ID),
             Roles::Rapoo { .. } => None,
         }
@@ -109,6 +119,7 @@ impl Selection {
             Roles::Hyperx { command, .. } if id == command => Some(hyperx::COMMAND_ROLE),
             Roles::Sonix { command, .. } if id == command => Some(sonix::COMMAND_ROLE),
             Roles::CorsairVoid { command, .. } if id == command => Some(corsair_void::COMMAND_ROLE),
+            Roles::Compx17 { command, .. } if id == command => Some(compx17::COMMAND_ROLE),
             _ => None,
         }
     }
@@ -125,7 +136,8 @@ impl Selection {
                 Roles::Rapoo { receive } => group.collections.iter().any(|c| c.id == *receive),
                 Roles::Steelseries { command, .. }
                 | Roles::Hyperx { command, .. }
-                | Roles::CorsairVoid { command, .. } => {
+                | Roles::CorsairVoid { command, .. }
+                | Roles::Compx17 { command, .. } => {
                     group.collections.iter().any(|c| c.id == *command)
                 }
                 Roles::Sonix { command, events } => {
@@ -188,6 +200,16 @@ impl Selection {
                 let entry = catalog.devices().get(self.direct?)?;
                 let command = group.collections.iter().find(|c| c.id == command)?;
                 Some(Box::new(CorsairVoidEngine::from_selection(
+                    group.id, command, entry,
+                )?))
+            }
+            Roles::Compx17 { command, .. } => {
+                if group.id != self.group {
+                    return None;
+                }
+                let entry = catalog.devices().get(self.direct?)?;
+                let command = group.collections.iter().find(|c| c.id == command)?;
+                Some(Box::new(Compx17Engine::from_selection(
                     group.id, command, entry,
                 )?))
             }
@@ -360,6 +382,19 @@ fn match_roles(
             Match::Denied => Match::Denied,
         };
     }
+    if let Some((index, entry)) = direct
+        && entry.engine == EngineKind::Compx17
+    {
+        return match Compx17Engine::match_collection(group, entry, product) {
+            Match::Unique((command, report_id)) => Match::Unique(Selection {
+                group: group.id,
+                direct: Some(index),
+                roles: Roles::Compx17 { command, report_id },
+            }),
+            Match::Absent => Match::Absent,
+            Match::Denied => Match::Denied,
+        };
+    }
 
     let receive = direct.and_then(|(_, entry)| entry.receive.as_ref());
     let send = direct.and_then(|(_, entry)| entry.send.as_ref());
@@ -439,6 +474,7 @@ pub fn shared_key(key: &DeviceKey) -> bool {
         || HyperxEngine::is_fallback_key(key)
         || SonixEngine::is_fallback_key(key)
         || CorsairVoidEngine::is_fallback_key(key)
+        || Compx17Engine::is_fallback_key(key)
 }
 
 #[cfg(test)]
@@ -796,6 +832,53 @@ source = "Linux hid-logitech-hidpp"
             bytes[2..5].copy_from_slice(&[cat, reg, sub]);
             bytes[63] = checksum;
             assert!(!allowed(role, ReportKind::SetFeature, &bytes));
+        }
+    }
+
+    #[test]
+    fn compx17_allowlist_is_exactly_online_and_battery() {
+        use crate::engine::write_allowed;
+        use crate::hid::ReportKind;
+        use crate::scheduler::GrantId;
+
+        let mut group = group(0x3554, 0xFF02, 2, 17);
+        let collection = &mut group.collections[0];
+        collection.pid = 0xF508;
+        collection.interface = Some(1);
+        collection.input_len = 17;
+        collection.output_len = 17;
+        let id = collection.id;
+        let catalog = Catalog::builtin();
+        let selection = select(&group, &catalog).expect("documented collection");
+        let engine = selection.engine(&group, &catalog).unwrap();
+        let role = selection.send_role(id).unwrap();
+        let allowed = |role, kind, bytes: &[u8]| {
+            write_allowed(&*engine, role, kind, bytes, GrantId(1)).is_some()
+        };
+
+        assert_eq!(engine.allowed_writes().len(), 2);
+        for (cmd, checksum) in [(0x03u8, 0x4Au8), (0x04, 0x49)] {
+            let mut bytes = [0u8; 17];
+            bytes[0] = 0x08;
+            bytes[1] = cmd;
+            bytes[16] = checksum;
+            assert!(allowed(role, ReportKind::Output, &bytes));
+            assert!(!allowed(CollectionRole(2), ReportKind::Output, &bytes));
+            assert!(!allowed(role, ReportKind::GetFeature, &bytes));
+            assert!(!allowed(role, ReportKind::SetFeature, &bytes));
+            assert!(!allowed(role, ReportKind::Output, &bytes[..16]));
+            for index in 0..bytes.len() {
+                bytes[index] ^= 1;
+                assert!(!allowed(role, ReportKind::Output, &bytes), "byte {index}");
+                bytes[index] ^= 1;
+            }
+        }
+        for cmd in [0x01u8, 0x02, 0x07, 0x08, 0x09, 0x0F] {
+            let mut bytes = [0u8; 17];
+            bytes[0] = 0x08;
+            bytes[1] = cmd;
+            bytes[16] = 0x55u8.wrapping_sub(0x08u8.wrapping_add(cmd));
+            assert!(!allowed(role, ReportKind::Output, &bytes));
         }
     }
 }
