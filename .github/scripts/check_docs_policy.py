@@ -300,55 +300,134 @@ def markdown_anchors(text: str) -> set[str]:
     return anchors
 
 
-def leading_columns(line: str) -> int:
+def leading_columns(line: str) -> tuple[int, int]:
     cols = 0
+    idx = 0
     for ch in line:
         if ch == " ":
             cols += 1
+            idx += 1
         elif ch == "\t":
             cols += 4 - (cols % 4)
+            idx += 1
         else:
             break
-    return cols
+    return cols, idx
 
 
 def strip_code_blocks(text: str) -> list[tuple[int, str]]:
     out: list[tuple[int, str]] = []
     fence_char: str | None = None
     fence_len = 0
+    fence_base = 0
     in_indented = False
+    indented_col = 4
     can_start_indented = True
-    open_re = re.compile(r"^ {0,3}(`{3,}|~{3,})")
-    heading_re = re.compile(r"^ {0,3}#{1,6}(?:[ \t]|$)")
+    list_cols: list[int] = []
+    open_re = re.compile(r"^(`{3,}|~{3,})")
+    heading_re = re.compile(r"^#{1,6}(?:[ \t]|$)")
+    thematic_re = re.compile(r"^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$")
+    list_re = re.compile(r"^(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)")
     for idx, line in enumerate(text.splitlines(), 1):
+        indent, pos = leading_columns(line)
+        rest = line[pos:]
         if fence_char is not None:
-            stripped = line.lstrip(" ")
-            indent = len(line) - len(stripped)
-            if indent <= 3:
-                trimmed = stripped.rstrip(" \t")
-                if len(trimmed) >= fence_len and set(trimmed) == {fence_char}:
-                    fence_char = None
-                    fence_len = 0
-                    can_start_indented = True
-            continue
-        if not line.strip():
+            if rest and indent < fence_base:
+                fence_char = None
+                fence_len = 0
+                can_start_indented = True
+            else:
+                if indent <= fence_base + 3:
+                    trimmed = rest.rstrip(" \t")
+                    if len(trimmed) >= fence_len and set(trimmed) == {fence_char}:
+                        fence_char = None
+                        fence_len = 0
+                        can_start_indented = True
+                continue
+        if not rest:
             can_start_indented = True
             continue
-        if in_indented or can_start_indented:
-            if leading_columns(line) >= 4:
-                in_indented = True
+        if in_indented:
+            if indent >= indented_col:
                 continue
             in_indented = False
-        m = open_re.match(line)
-        if m:
-            marker = m.group(1)
-            if marker[0] == "~" or "`" not in line[m.end() :]:
-                fence_char = marker[0]
-                fence_len = len(marker)
-                can_start_indented = False
-                continue
+        while list_cols and indent < list_cols[-1]:
+            list_cols.pop()
+        base_col = list_cols[-1] if list_cols else 0
+        if can_start_indented and indent - base_col >= 4:
+            in_indented = True
+            indented_col = base_col + 4
+            continue
+        if indent - base_col <= 3:
+            m = open_re.match(rest)
+            if m:
+                marker = m.group(1)
+                if marker[0] == "~" or "`" not in rest[m.end() :]:
+                    fence_char = marker[0]
+                    fence_len = len(marker)
+                    fence_base = base_col
+                    can_start_indented = False
+                    continue
         out.append((idx, line))
-        can_start_indented = bool(heading_re.match(line))
+        cur_col = indent
+        cur_rest = rest
+        matched_list = False
+        while cur_col - base_col <= 3:
+            if thematic_re.match(cur_rest):
+                break
+            lm = list_re.match(cur_rest)
+            if not lm:
+                break
+            matched_list = True
+            marker_text = lm.group(0).rstrip(" \t")
+            after_marker = cur_col + len(marker_text)
+            ws_text = lm.group(0)[len(marker_text) :]
+            if not ws_text or lm.end() == len(cur_rest):
+                content_col = after_marker + 1
+                list_cols.append(content_col)
+                base_col = content_col
+                cur_rest = ""
+                break
+            ws_col = after_marker
+            for ch in ws_text:
+                if ch == " ":
+                    ws_col += 1
+                else:
+                    ws_col += 4 - (ws_col % 4)
+            ws_width = ws_col - after_marker
+            if ws_width >= 5:
+                content_col = after_marker + 1
+                list_cols.append(content_col)
+                base_col = content_col
+                out.pop()
+                in_indented = True
+                indented_col = content_col + 4
+                cur_rest = ""
+                break
+            content_col = ws_col
+            list_cols.append(content_col)
+            base_col = content_col
+            cur_col = content_col
+            cur_rest = cur_rest[lm.end() :]
+        if matched_list and not in_indented and cur_rest:
+            m = open_re.match(cur_rest)
+            if m:
+                marker = m.group(1)
+                if marker[0] == "~" or "`" not in cur_rest[m.end() :]:
+                    out.pop()
+                    fence_char = marker[0]
+                    fence_len = len(marker)
+                    fence_base = base_col
+                    can_start_indented = False
+                    continue
+        if in_indented:
+            can_start_indented = False
+        elif matched_list and not cur_rest:
+            can_start_indented = True
+        else:
+            can_start_indented = cur_col - base_col <= 3 and bool(
+                heading_re.match(cur_rest) or thematic_re.match(cur_rest)
+            )
     return out
 
 
