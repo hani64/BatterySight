@@ -1,4 +1,5 @@
 mod compx17;
+mod corsair_bragi;
 mod corsair_void;
 mod evision1a;
 pub mod hidpp;
@@ -16,6 +17,7 @@ use crate::hid::{Collection, CollectionId, CollectionRole, GroupId, HidGroup};
 use crate::model::DeviceKey;
 
 use compx17::Compx17Engine;
+use corsair_bragi::CorsairBragiEngine;
 use corsair_void::CorsairVoidEngine;
 use evision1a::Evision1aEngine;
 use hidpp::HidppEngine;
@@ -84,6 +86,10 @@ enum Roles {
         command: CollectionId,
         report_id: u8,
     },
+    CorsairBragi {
+        command: CollectionId,
+        report_id: u8,
+    },
 }
 
 impl Selection {
@@ -101,7 +107,8 @@ impl Selection {
             | Roles::CorsairVoid { command, .. }
             | Roles::Compx17 { command, .. }
             | Roles::Evision1a { command, .. }
-            | Roles::HyperxLegacy { command, .. } => id == *command,
+            | Roles::HyperxLegacy { command, .. }
+            | Roles::CorsairBragi { command, .. } => id == *command,
             Roles::SonyHeadset { collection, .. } => id == *collection,
             Roles::Sonix { events, .. } => Some(id) == *events,
         }
@@ -128,6 +135,7 @@ impl Selection {
             Roles::Evision1a { .. } => EngineKind::Evision1a,
             Roles::SteelseriesMouse { .. } => EngineKind::SteelseriesMouse,
             Roles::HyperxLegacy { .. } => EngineKind::HyperxLegacy,
+            Roles::CorsairBragi { .. } => EngineKind::CorsairBragi,
         }
     }
 
@@ -144,7 +152,8 @@ impl Selection {
             | Roles::Compx17 { report_id, .. }
             | Roles::Evision1a { report_id, .. }
             | Roles::SteelseriesMouse { report_id, .. }
-            | Roles::HyperxLegacy { report_id, .. } => Some(report_id),
+            | Roles::HyperxLegacy { report_id, .. }
+            | Roles::CorsairBragi { report_id, .. } => Some(report_id),
             Roles::Sonix { .. } => Some(sonix::FEATURE_ID),
             Roles::SonyHeadset { report_id, .. } => report_id,
             Roles::Rapoo { .. } => None,
@@ -170,6 +179,9 @@ impl Selection {
             Roles::HyperxLegacy { command, .. } if id == command => {
                 Some(hyperx_legacy::COMMAND_ROLE)
             }
+            Roles::CorsairBragi { command, .. } if id == command => {
+                Some(corsair_bragi::COMMAND_ROLE)
+            }
             _ => None,
         }
     }
@@ -190,7 +202,8 @@ impl Selection {
                 | Roles::Compx17 { command, .. }
                 | Roles::Evision1a { command, .. }
                 | Roles::SteelseriesMouse { command, .. }
-                | Roles::HyperxLegacy { command, .. } => {
+                | Roles::HyperxLegacy { command, .. }
+                | Roles::CorsairBragi { command, .. } => {
                     group.collections.iter().any(|c| c.id == *command)
                 }
                 Roles::SonyHeadset { collection, .. } => {
@@ -309,6 +322,16 @@ impl Selection {
                 let entry = catalog.devices().get(self.direct?)?;
                 let command = group.collections.iter().find(|c| c.id == command)?;
                 Some(Box::new(HyperxLegacyEngine::from_selection(
+                    group.id, command, entry,
+                )?))
+            }
+            Roles::CorsairBragi { command, .. } => {
+                if group.id != self.group {
+                    return None;
+                }
+                let entry = catalog.devices().get(self.direct?)?;
+                let command = group.collections.iter().find(|c| c.id == command)?;
+                Some(Box::new(CorsairBragiEngine::from_selection(
                     group.id, command, entry,
                 )?))
             }
@@ -553,6 +576,19 @@ fn match_roles(
             Match::Denied => Match::Denied,
         };
     }
+    if let Some((index, entry)) = direct
+        && entry.engine == EngineKind::CorsairBragi
+    {
+        return match CorsairBragiEngine::match_collection(group, entry, product) {
+            Match::Unique((command, report_id)) => Match::Unique(Selection {
+                group: group.id,
+                direct: Some(index),
+                roles: Roles::CorsairBragi { command, report_id },
+            }),
+            Match::Absent => Match::Absent,
+            Match::Denied => Match::Denied,
+        };
+    }
 
     let receive = direct.and_then(|(_, entry)| entry.receive.as_ref());
     let send = direct.and_then(|(_, entry)| entry.send.as_ref());
@@ -637,6 +673,7 @@ pub fn shared_key(key: &DeviceKey) -> bool {
         || Evision1aEngine::is_fallback_key(key)
         || SteelseriesMouseEngine::is_fallback_key(key)
         || HyperxLegacyEngine::is_fallback_key(key)
+        || CorsairBragiEngine::is_fallback_key(key)
 }
 
 #[cfg(test)]
@@ -1267,6 +1304,56 @@ source = "Linux hid-logitech-hidpp"
                     GrantId(1)
                 )
                 .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn corsair_bragi_allowlist_is_hw_mode_get_only() {
+        use crate::engine::write_allowed;
+        use crate::hid::ReportKind;
+        use crate::scheduler::GrantId;
+
+        let catalog = Catalog::builtin();
+        for (pid, iface, route) in [
+            (0x0A64u16, 3u8, 0x09u8),
+            (0x0A62, 3, 0x08),
+            (0x0A3D, 3, 0x09),
+            (0x2A08, 4, 0x09),
+        ] {
+            let mut g = group(0x1B1C, 0xFF42, 0x0001, 64);
+            g.collections[0].pid = pid;
+            g.collections[0].interface = Some(iface);
+            g.collections[0].input_len = 64;
+            g.collections[0].output_len = 64;
+            let id = g.collections[0].id;
+            let sel = select(&g, &catalog).expect("corsair bragi collection");
+            let engine = sel.engine(&g, &catalog).unwrap();
+            let role = sel.send_role(id).unwrap();
+            assert_eq!(engine.allowed_writes().len(), 2);
+            for prop in [0x0Fu8, 0x10] {
+                let mut req = [0u8; 64];
+                req[0] = 0x02;
+                req[1] = route;
+                req[2] = 0x02;
+                req[3] = prop;
+                assert!(
+                    write_allowed(&*engine, role, ReportKind::Output, &req, GrantId(1)).is_some()
+                );
+                assert!(
+                    write_allowed(&*engine, role, ReportKind::SetFeature, &req, GrantId(1))
+                        .is_none()
+                );
+            }
+            let mut sw_mode = [0u8; 64];
+            sw_mode[..6].copy_from_slice(&[0x02, route, 0x01, 0x03, 0x00, 0x02]);
+            assert!(
+                write_allowed(&*engine, role, ReportKind::Output, &sw_mode, GrantId(1)).is_none()
+            );
+            let mut keepalive = [0u8; 64];
+            keepalive[..3].copy_from_slice(&[0x02, route, 0x12]);
+            assert!(
+                write_allowed(&*engine, role, ReportKind::Output, &keepalive, GrantId(1)).is_none()
             );
         }
     }

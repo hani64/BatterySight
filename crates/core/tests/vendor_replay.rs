@@ -4379,3 +4379,165 @@ fn hyperx_legacy_hp_06ffbb_and_ngenuity2_replay() {
         }]
     );
 }
+
+#[test]
+fn corsair_bragi_headset_hw_get_push_and_offline_replay() {
+    const CMD: CollectionId = CollectionId(1);
+
+    let virtuoso_xt = HidGroup {
+        id: GroupId(14),
+        collections: vec![Collection {
+            id: CMD,
+            vid: 0x1B1C,
+            pid: 0x0A64,
+            usage_page: 0xFF42,
+            usage: 0x0001,
+            interface: Some(3),
+            input_len: 64,
+            input_report_05: None,
+            output_len: 64,
+            feature_len: 0,
+            product: "Corsair Virtuoso RGB Wireless XT".to_string(),
+        }],
+    };
+    let mut bragi_hub = hub();
+    assert!(
+        bragi_hub
+            .handle(HubInput::GroupArrived(virtuoso_xt), 0)
+            .is_empty()
+    );
+
+    let mut req_charge = vec![0u8; 64];
+    req_charge[..4].copy_from_slice(&[0x02, 0x09, 0x02, 0x10]);
+    let mut req_batt = vec![0u8; 64];
+    req_batt[..4].copy_from_slice(&[0x02, 0x09, 0x02, 0x0F]);
+
+    assert_eq!(
+        bragi_hub.handle(HubInput::Tick, 100),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: req_charge.clone(),
+            deadline: None,
+            set_id: None,
+        }]
+    );
+
+    let mut vol_evt = vec![0u8; 64];
+    vol_evt[0] = 0x0E;
+    assert!(
+        bragi_hub
+            .handle(
+                HubInput::Report {
+                    collection: CMD,
+                    origin: ReportOrigin::Input,
+                    bytes: vol_evt,
+                },
+                110,
+            )
+            .is_empty()
+    );
+
+    let mut chg_reply = vec![0u8; 64];
+    chg_reply[..5].copy_from_slice(&[0x01, 0x01, 0x02, 0x00, 0x02]);
+    assert_eq!(
+        bragi_hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: chg_reply,
+            },
+            120,
+        ),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: req_batt,
+            deadline: None,
+            set_id: None,
+        }]
+    );
+
+    let mut bogus_batt = vec![0u8; 64];
+    bogus_batt[..6].copy_from_slice(&[0x01, 0x01, 0x02, 0x00, 0xFF, 0x0F]);
+    assert!(
+        bragi_hub
+            .handle(
+                HubInput::Report {
+                    collection: CMD,
+                    origin: ReportOrigin::Input,
+                    bytes: bogus_batt,
+                },
+                130,
+            )
+            .is_empty()
+    );
+
+    let mut batt_reply = vec![0u8; 64];
+    batt_reply[..6].copy_from_slice(&[0x01, 0x01, 0x02, 0x00, 0xCA, 0x03]);
+    assert_eq!(
+        bragi_hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: batt_reply,
+            },
+            150,
+        ),
+        [HubOutput::StateChanged]
+    );
+    let snap = bragi_hub.snapshot();
+    assert_eq!(snap.len(), 1);
+    assert_eq!(snap[0].name, "Corsair Virtuoso RGB Wireless XT");
+    assert_eq!(snap[0].kind, DeviceKind::Headset);
+    assert_eq!(snap[0].via, Via::Receiver);
+    assert_eq!(snap[0].level, Some(Level::Percent(97)));
+    assert_eq!(snap[0].charge, Charge::Discharging);
+    assert_eq!(snap[0].presence, Presence::Online);
+    assert_eq!(snap[0].source, Source::Query);
+
+    assert!(bragi_hub.handle(HubInput::RefreshNow, 5_000).is_empty());
+    assert!(bragi_hub.handle(HubInput::Resume, 6_000).is_empty());
+
+    let mut notify_batt = vec![0u8; 64];
+    notify_batt[..7].copy_from_slice(&[0x03, 0x01, 0x01, 0x0F, 0x00, 0xAC, 0x03]);
+    assert_eq!(
+        bragi_hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: notify_batt,
+            },
+            7_000,
+        ),
+        [HubOutput::StateChanged]
+    );
+    assert_eq!(bragi_hub.snapshot()[0].level, Some(Level::Percent(94)));
+    assert_eq!(bragi_hub.snapshot()[0].source, Source::Push);
+
+    let key = bragi_hub.snapshot()[0].key.clone();
+    assert_eq!(
+        bragi_hub.handle(HubInput::Activity(key), 700_000),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: req_charge,
+            deadline: None,
+            set_id: None,
+        }]
+    );
+    let mut offline_reply = vec![0u8; 64];
+    offline_reply[..4].copy_from_slice(&[0x01, 0x01, 0x02, 0x05]);
+    assert_eq!(
+        bragi_hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: offline_reply,
+            },
+            700_050,
+        ),
+        [HubOutput::StateChanged]
+    );
+    assert_eq!(bragi_hub.snapshot()[0].presence, Presence::Offline);
+}
