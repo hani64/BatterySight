@@ -49,7 +49,8 @@ pids = [0x0A5B]
 kind = "headset"
 engine = "hidpp"
 status = "source-verified"
-source = "Sapd/HeadsetControl lib/devices/logitech_g633_g933_935.hpp:34,58,64-67 (0x0A5B wireless HID++ 2.0 on 0xFF43:0x0202)"
+source = "HeadsetControl lib/devices/logitech_g633_g933_935.hpp:34,58,64-67 and protocols/logitech_calibrations.hpp:69-72 (0x0A5B wireless HID++ 2.0 on 0xFF43:0x0202)"
+quirks = { voltage_curve = "headsetcontrol-g633" }
 
 [[device]]
 name = "G935 Wireless Gaming Headset"
@@ -58,7 +59,8 @@ pids = [0x0A87]
 kind = "headset"
 engine = "hidpp"
 status = "source-verified"
-source = "Sapd/HeadsetControl lib/devices/logitech_g633_g933_935.hpp:35,58,64-67 (0x0A87 wireless HID++ 2.0 on 0xFF43:0x0202)"
+source = "HeadsetControl lib/devices/logitech_g633_g933_935.hpp:35,58,64-67 and protocols/logitech_calibrations.hpp:69-73 (0x0A87 wireless HID++ 2.0 on 0xFF43:0x0202)"
+quirks = { voltage_curve = "headsetcontrol-g633" }
 
 [[device]]
 name = "G533 Wireless Gaming Headset"
@@ -67,7 +69,8 @@ pids = [0x0A66]
 kind = "headset"
 engine = "hidpp"
 status = "source-verified"
-source = "Sapd/HeadsetControl lib/devices/logitech_g533.hpp:30,47-51,58 (0x0A66 wireless HID++ 2.0 on 0xFF43:0x0202)"
+source = "HeadsetControl lib/devices/logitech_g533.hpp:30,47-51,58-62 and protocols/logitech_calibrations.hpp:54-56 (0x0A66 wireless HID++ 2.0 on 0xFF43:0x0202)"
+quirks = { voltage_curve = "headsetcontrol-g533" }
 
 [[device]]
 name = "G535 LIGHTSPEED Wireless Gaming Headset"
@@ -76,7 +79,8 @@ pids = [0x0AC4]
 kind = "headset"
 engine = "hidpp"
 status = "source-verified"
-source = "Sapd/HeadsetControl lib/devices/logitech_g535.hpp:27,54 (0x0AC4 wireless HID++ 2.0)"
+source = "HeadsetControl lib/devices/logitech_g535.hpp:27,54 and protocols/logitech_calibrations.hpp:61-63 (0x0AC4 wireless HID++ 2.0)"
+quirks = { voltage_curve = "headsetcontrol-g535" }
 
 [[device]]
 name = "G733 LIGHTSPEED Wireless Gaming Headset"
@@ -85,13 +89,15 @@ pids = [0x0AB5, 0x0AFE, 0x0B1F]
 kind = "headset"
 engine = "hidpp"
 status = "source-verified"
-source = "Sapd/HeadsetControl lib/devices/logitech_g633_g933_935.hpp:36-38,58,64-67 (0x0AB5, 0x0AFE, 0x0B1F G733 wireless HID++ 2.0 on 0xFF43:0x0202)"
+source = "HeadsetControl lib/devices/logitech_g633_g933_935.hpp:36-38,58,64-67 and protocols/logitech_calibrations.hpp:69-75 (0x0AB5, 0x0AFE, 0x0B1F G733 wireless HID++ 2.0 on 0xFF43:0x0202)"
+quirks = { voltage_curve = "headsetcontrol-g633" }
 
 [[device]]
-name = "PRO X 2 LIGHTSPEED Gaming Headset"
+name = "Logitech G PRO Series"
 vid = 0x046D
 pids = [0x0AFB, 0x0AFC]
 kind = "headset"
 engine = "hidpp"
 status = "source-verified"
-source = "Sapd/HeadsetControl lib/devices/logitech_gpro.hpp:34-35,54,60 (0x0AFB, 0x0AFC wireless HID++ 2.0 on 0xFF43:0x0202)"
+source = "HeadsetControl lib/devices/logitech_gpro.hpp:34-35,40,54,60-64 and protocols/logitech_calibrations.hpp:85-89 (0x0AFB, 0x0AFC wireless HID++ 2.0 on 0xFF43:0x0202)"
+quirks = { voltage_curve = "headsetcontrol-gpro" }
