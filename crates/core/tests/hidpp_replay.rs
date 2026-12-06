@@ -274,6 +274,86 @@ fn builtin_logitech_headsets_resolve_with_source_verified_metadata() {
 }
 
 #[test]
+fn builtin_headset_curves_apply_via_catalog_replay() {
+    for (pid, name, mv, want_pct) in [
+        (0x0A66u16, "G533 Wireless Gaming Headset", 3850u16, 50u8),
+        (
+            0x0AC4u16,
+            "G535 LIGHTSPEED Wireless Gaming Headset",
+            3817u16,
+            50u8,
+        ),
+        (0x0AFBu16, "Logitech G PRO Series", 3830u16, 50u8),
+    ] {
+        let [hi, lo] = mv.to_be_bytes();
+        let transcript = format!(
+            "\
+out long 11 FF 00 1B 00 00 5A
+in  long 11 FF 00 1B 04 02 5A
+out long 11 FF 00 0B 00 05
+in  long 11 FF 00 0B 00 00 00
+out long 11 FF 00 0B 00 03
+in  long 11 FF 00 0B 00 00 00
+out long 11 FF 00 0B 10 04
+in  long 11 FF 00 0B 00 00 00
+out long 11 FF 00 0B 10 00
+in  long 11 FF 00 0B 00 00 00
+out long 11 FF 00 0B 10 01
+in  long 11 FF 00 0B 00 00 00
+out long 11 FF 00 0B 1F 20
+in  long 11 FF 00 0B 06 00 04
+out long 11 FF 06 0B
+in  long 11 FF 06 0B {hi:02X} {lo:02X} 01
+"
+        );
+        let group = HidGroup {
+            id: GroupId(8),
+            collections: vec![collection(LONG, 0xFF43, 0x0202, 20, pid, name)],
+        };
+        let entries = parse(name, &transcript);
+        let mut hub = Hub::new(Catalog::builtin(), Policy::default());
+        let mut now = 0;
+        let mut sent = sends(hub.handle(HubInput::GroupArrived(group), now));
+        let mut expected = Vec::new();
+        for (line, entry) in entries {
+            let input = match entry {
+                Entry::Out(col, bytes) => {
+                    expected.push((col, bytes));
+                    continue;
+                }
+                Entry::In(col, bytes) => {
+                    now += 1;
+                    HubInput::Report {
+                        collection: col,
+                        origin: ReportOrigin::Input,
+                        bytes,
+                    }
+                }
+                Entry::Wait(ms) => {
+                    now += ms;
+                    HubInput::Tick
+                }
+                Entry::Resume => {
+                    now += 1;
+                    HubInput::Resume
+                }
+            };
+            assert_eq!(sent, expected, "{name}: writes before line {line}");
+            sent.extend(sends(hub.handle(input, now)));
+        }
+        assert_eq!(sent, expected, "{name}: writes at end of transcript");
+        let snap = hub.snapshot();
+        assert_eq!(snap.len(), 1, "{name}: {snap:?}");
+        assert_eq!(snap[0].name, name);
+        assert_eq!(snap[0].kind, DeviceKind::Headset);
+        assert_eq!(snap[0].millivolts, Some(mv));
+        assert_eq!(snap[0].level, Some(Level::Percent(want_pct)), "{name}");
+        assert_eq!(snap[0].charge, Charge::Discharging);
+        assert_eq!(snap[0].presence, Presence::Online);
+    }
+}
+
+#[test]
 fn headset_long_only_discovery() {
     let name = "headset_long_only_discovery.txt";
     let hub = replay(
