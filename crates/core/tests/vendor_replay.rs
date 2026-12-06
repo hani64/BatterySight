@@ -4065,7 +4065,7 @@ fn hyperx_legacy_hp_06ffbb_and_ngenuity2_replay() {
         [HubOutput::Send {
             collection: CMD,
             kind: ReportKind::Output,
-            bytes: req_charge,
+            bytes: req_charge.clone(),
             deadline: None,
             set_id: None,
         }]
@@ -4085,7 +4085,7 @@ fn hyperx_legacy_hp_06ffbb_and_ngenuity2_replay() {
         [HubOutput::Send {
             collection: CMD,
             kind: ReportKind::Output,
-            bytes: req_batt,
+            bytes: req_batt.clone(),
             deadline: None,
             set_id: None,
         }]
@@ -4129,6 +4129,88 @@ fn hyperx_legacy_hp_06ffbb_and_ngenuity2_replay() {
     assert_eq!(snap[0].charge, Charge::Charging);
     assert_eq!(snap[0].source, Source::Query);
 
+    assert_eq!(
+        hp_hub.handle(HubInput::Tick, 300_200),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: req_charge.clone(),
+            deadline: None,
+            set_id: None,
+        }]
+    );
+    let mut discharging_reply = vec![0u8; 20];
+    discharging_reply[..5].copy_from_slice(&[0x06, 0xFF, 0xBB, 0x03, 0x00]);
+    let poll_out = hp_hub.handle(
+        HubInput::Report {
+            collection: CMD,
+            origin: ReportOrigin::Input,
+            bytes: discharging_reply,
+        },
+        300_220,
+    );
+    assert!(poll_out.contains(&HubOutput::StateChanged));
+    assert!(poll_out.contains(&HubOutput::Send {
+        collection: CMD,
+        kind: ReportKind::Output,
+        bytes: req_batt,
+        deadline: None,
+        set_id: None,
+    }));
+    assert!(hp_hub.handle(HubInput::Tick, 303_000).is_empty());
+    let after_timeout = hp_hub.snapshot();
+    assert_eq!(after_timeout[0].level, Some(Level::Percent(84)));
+    assert_eq!(after_timeout[0].charge, Charge::Discharging);
+    assert!(hp_hub.handle(HubInput::Tick, 900_000).is_empty());
+
+    let stinger2 = HidGroup {
+        id: GroupId(16),
+        collections: vec![
+            Collection {
+                id: CollectionId(99),
+                vid: 0x03F0,
+                pid: 0x0D93,
+                usage_page: 0xFF90,
+                usage: 0x0303,
+                interface: Some(0),
+                input_len: 20,
+                input_report_05: None,
+                output_len: 52,
+                feature_len: 0,
+                product: "HyperX Cloud Stinger 2 Wireless".to_string(),
+            },
+            Collection {
+                id: CMD,
+                vid: 0x03F0,
+                pid: 0x0D93,
+                usage_page: 0xFF90,
+                usage: 0x0303,
+                interface: Some(3),
+                input_len: 20,
+                input_report_05: None,
+                output_len: 52,
+                feature_len: 0,
+                product: "HyperX Cloud Stinger 2 Wireless".to_string(),
+            },
+        ],
+    };
+    let mut stinger_hub = Hub::new(Catalog::builtin(), Policy::default());
+    assert!(
+        stinger_hub
+            .handle(HubInput::GroupArrived(stinger2), 0)
+            .is_empty()
+    );
+    assert_eq!(
+        stinger_hub.handle(HubInput::Tick, 100),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: req_charge,
+            deadline: None,
+            set_id: None,
+        }]
+    );
+
     let dart = HidGroup {
         id: GroupId(13),
         collections: vec![Collection {
@@ -4171,14 +4253,14 @@ fn hyperx_legacy_hp_06ffbb_and_ngenuity2_replay() {
             HubInput::Report {
                 collection: CMD,
                 origin: ReportOrigin::Input,
-                bytes: conn_awake,
+                bytes: conn_awake.clone(),
             },
             120,
         ),
         [HubOutput::Send {
             collection: CMD,
             kind: ReportKind::Output,
-            bytes: req_hb,
+            bytes: req_hb.clone(),
             deadline: None,
             set_id: None,
         }]
@@ -4206,7 +4288,7 @@ fn hyperx_legacy_hp_06ffbb_and_ngenuity2_replay() {
             HubInput::Report {
                 collection: CMD,
                 origin: ReportOrigin::Input,
-                bytes: hb_reply,
+                bytes: hb_reply.clone(),
             },
             150,
         ),
@@ -4229,7 +4311,7 @@ fn hyperx_legacy_hp_06ffbb_and_ngenuity2_replay() {
             HubInput::Report {
                 collection: CMD,
                 origin: ReportOrigin::Input,
-                bytes: evt_sleep,
+                bytes: evt_sleep.clone(),
             },
             5_000,
         ),
@@ -4245,12 +4327,71 @@ fn hyperx_legacy_hp_06ffbb_and_ngenuity2_replay() {
         HubInput::Report {
             collection: CMD,
             origin: ReportOrigin::Input,
-            bytes: evt_wake,
+            bytes: evt_wake.clone(),
         },
         400_000,
     );
     assert!(out.contains(&HubOutput::StateChanged));
     assert!(out.contains(&HubOutput::Send {
+        collection: CMD,
+        kind: ReportKind::Output,
+        bytes: req_conn.clone(),
+        deadline: None,
+        set_id: None,
+    }));
+
+    assert_eq!(
+        dart_hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: conn_awake,
+            },
+            400_020,
+        ),
+        [HubOutput::Send {
+            collection: CMD,
+            kind: ReportKind::Output,
+            bytes: req_hb,
+            deadline: None,
+            set_id: None,
+        }]
+    );
+    assert_eq!(
+        dart_hub.handle(
+            HubInput::Report {
+                collection: CMD,
+                origin: ReportOrigin::Input,
+                bytes: evt_sleep,
+            },
+            400_030,
+        ),
+        [HubOutput::StateChanged]
+    );
+    assert_eq!(dart_hub.snapshot()[0].presence, Presence::Asleep);
+    assert!(
+        dart_hub
+            .handle(
+                HubInput::Report {
+                    collection: CMD,
+                    origin: ReportOrigin::Input,
+                    bytes: hb_reply,
+                },
+                400_040,
+            )
+            .is_empty()
+    );
+    assert_eq!(dart_hub.snapshot()[0].presence, Presence::Asleep);
+    let wake_after_late = dart_hub.handle(
+        HubInput::Report {
+            collection: CMD,
+            origin: ReportOrigin::Input,
+            bytes: evt_wake,
+        },
+        800_000,
+    );
+    assert!(wake_after_late.contains(&HubOutput::StateChanged));
+    assert!(wake_after_late.contains(&HubOutput::Send {
         collection: CMD,
         kind: ReportKind::Output,
         bytes: req_conn.clone(),

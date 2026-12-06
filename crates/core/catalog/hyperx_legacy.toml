@@ -18,7 +18,7 @@ engine = "hyperx-legacy"
 hyperx_legacy = "hp-06ffbb"
 status = "source-verified"
 source = "HyperX-Cloud-2-Battery-Monitor MainForm.cpp:157-163; HyperBatteryMonitor CloudStinger2WirelessDevice.cs:5-31; HyperHeadset src/devices/cloud_ii_wireless_dts.rs:10-16"
-send = { usage_page = 0xFF90, usage = 0x0303, interface = 0 }
+send = { usage_page = 0xFF90, usage = 0x0303, interface = 3 }
 
 [[device]]
 name = "HyperX Pulsefire Dart"

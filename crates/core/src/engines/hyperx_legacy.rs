@@ -270,6 +270,12 @@ impl HyperxLegacyEngine {
         if budget == 0 || now > expires {
             return Vec::new();
         }
+        if self.pending.as_ref().is_some_and(|p| now <= p.reply_until) {
+            return Vec::new();
+        }
+        if self.pending.take().is_some() {
+            self.pending_charge = None;
+        }
         let (phase, bytes) = match self.report {
             HyperxLegacyReport::Hp06ffbb if budget >= 2 => (Phase::First, HP_CHARGE_REQ.to_vec()),
             HyperxLegacyReport::Hp06ffbb => (Phase::Battery, HP_BATTERY_REQ.to_vec()),
@@ -386,17 +392,25 @@ impl HyperxLegacyEngine {
                     3 => Charge::Unknown,
                     _ => return Vec::new(),
                 };
-                self.pending_charge = Some(charge);
                 if self
                     .pending
                     .as_ref()
                     .is_some_and(|p| p.phase == Phase::First && now <= p.reply_until)
                 {
-                    return self.advance_to_battery(now);
+                    self.pending_charge = Some(charge);
+                    let mut actions = if self.registered {
+                        self.emit_reading(None, None, Some(charge), Source::Query)
+                    } else {
+                        Vec::new()
+                    };
+                    actions.extend(self.advance_to_battery(now));
+                    return actions;
                 }
                 if self.registered {
+                    self.pending_charge = None;
                     self.emit_reading(None, None, Some(charge), Source::Push)
                 } else {
+                    self.pending_charge = Some(charge);
                     Vec::new()
                 }
             }
@@ -450,6 +464,9 @@ impl HyperxLegacyEngine {
                 }
             }
             NG2_CMD_BATTERY if bytes[2] == 0 && bytes[3] == 0 && bytes[4] >= 2 => {
+                if self.report == HyperxLegacyReport::Ngenuity2Receiver && self.asleep {
+                    return Vec::new();
+                }
                 let pct = bytes[5];
                 let charge_raw = bytes[6];
                 if pct == 0 || pct > 100 || charge_raw > 2 {
