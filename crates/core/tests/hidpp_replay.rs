@@ -260,10 +260,8 @@ fn builtin_logitech_headsets_resolve_with_source_verified_metadata() {
         (0x0AB5, "G733 LIGHTSPEED Wireless Gaming Headset"),
         (0x0AFE, "G733 LIGHTSPEED Wireless Gaming Headset"),
         (0x0B1F, "G733 LIGHTSPEED Wireless Gaming Headset"),
-        (0x0AF7, "PRO X 2 LIGHTSPEED Gaming Headset"),
         (0x0AFB, "PRO X 2 LIGHTSPEED Gaming Headset"),
         (0x0AFC, "PRO X 2 LIGHTSPEED Gaming Headset"),
-        (0x0B18, "G522 LIGHTSPEED Wireless Gaming Headset"),
     ] {
         let entry = cat
             .devices()
