@@ -3340,3 +3340,145 @@ fn sony_inzone_h5_and_h9_ii_query_push_and_link_events() {
     assert_eq!(hub.snapshot()[0].level, Some(Level::Percent(75)));
     assert_eq!(hub.snapshot()[0].source, Source::Query);
 }
+
+#[test]
+fn evision1a_vgn_and_atk_keyboards_query_sleep_and_product_gate() {
+    for (vid, pid, product, expected_name, expected_prefix) in [
+        (
+            0x373Bu16,
+            0x1028u16,
+            "",
+            "VGN S87 Wireless Keyboard",
+            [0x04u8, 0x00, 0x00, 0x1A, 0x06],
+        ),
+        (
+            0x373B,
+            0x1012,
+            "",
+            "ATK Z87 Wireless Keyboard",
+            [0x04, 0x01, 0x00, 0x1A, 0x00],
+        ),
+        (
+            0x320F,
+            0x5088,
+            "ATK V75X Wireless",
+            "ATK V75X Wireless Keyboard",
+            [0x04, 0x01, 0x00, 0x1A, 0x00],
+        ),
+        (
+            0x320F,
+            0x5088,
+            "VGN V98Pro",
+            "VGN V98Pro Wireless Keyboard",
+            [0x04, 0x00, 0x00, 0x1A, 0x06],
+        ),
+    ] {
+        let group = HidGroup {
+            id: GroupId(1),
+            collections: vec![Collection {
+                id: RX,
+                vid,
+                pid,
+                usage_page: 0xFF1C,
+                usage: 0x0092,
+                interface: Some(1),
+                input_len: 64,
+                input_report_05: None,
+                output_len: 64,
+                feature_len: 0,
+                product: product.to_string(),
+            }],
+        };
+        let mut expected_req = vec![0u8; 64];
+        expected_req[..5].copy_from_slice(&expected_prefix);
+
+        let mut hub = hub();
+        assert!(hub.handle(HubInput::GroupArrived(group), 0).is_empty());
+        assert_eq!(
+            hub.handle(HubInput::Tick, 100),
+            [HubOutput::Send {
+                collection: RX,
+                kind: ReportKind::Output,
+                bytes: expected_req.clone(),
+                deadline: None,
+                set_id: None,
+            }]
+        );
+
+        assert!(
+            hub.handle(
+                HubInput::Report {
+                    collection: RX,
+                    origin: ReportOrigin::Input,
+                    bytes: expected_req.clone(),
+                },
+                105,
+            )
+            .is_empty()
+        );
+
+        let mut reply = vec![0u8; 64];
+        reply[..5].copy_from_slice(&expected_prefix);
+        reply[8] = 93;
+        reply[9] = 0;
+        assert_eq!(
+            hub.handle(
+                HubInput::Report {
+                    collection: RX,
+                    origin: ReportOrigin::Input,
+                    bytes: reply,
+                },
+                110,
+            ),
+            [HubOutput::StateChanged]
+        );
+        let state = &hub.snapshot()[0];
+        assert_eq!(state.name, expected_name);
+        assert_eq!(state.kind, DeviceKind::Keyboard);
+        assert_eq!(state.level, Some(Level::Percent(93)));
+        assert_eq!(state.charge, Charge::Discharging);
+        assert_eq!(state.presence, Presence::Online);
+        assert_eq!(state.source, Source::Query);
+
+        let mut asleep = vec![0u8; 64];
+        asleep[0] = 0x04;
+        asleep[1..=2].copy_from_slice(&expected_prefix[1..=2]);
+        asleep[3] = 0xFF;
+        asleep[4] = 0x06;
+        assert_eq!(
+            hub.handle(
+                HubInput::Report {
+                    collection: RX,
+                    origin: ReportOrigin::Input,
+                    bytes: asleep,
+                },
+                2_000,
+            ),
+            [HubOutput::StateChanged]
+        );
+        assert_eq!(hub.snapshot()[0].presence, Presence::Asleep);
+        assert_eq!(hub.snapshot()[0].level, Some(Level::Percent(93)));
+    }
+
+    let unknown_320f = HidGroup {
+        id: GroupId(9),
+        collections: vec![Collection {
+            id: RX,
+            vid: 0x320F,
+            pid: 0x5088,
+            usage_page: 0xFF1C,
+            usage: 0x0092,
+            interface: Some(1),
+            input_len: 64,
+            input_report_05: None,
+            output_len: 64,
+            feature_len: 0,
+            product: "Unrelated Gaming Keyboard".to_string(),
+        }],
+    };
+    let hub = hub();
+    assert!(
+        hub.select_group(&unknown_320f, |_, _| Some(false))
+            .is_none()
+    );
+}
