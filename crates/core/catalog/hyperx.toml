@@ -54,3 +54,14 @@ source = "lares #85 (Windows 0F98 64-byte collection); ngenuity-linux-cli Haste 
 send = { usage_page = 0xFF00, usage = 1, interface = 2, input_len = 64, output_len = 64 }
 hyperx = "universal"
 quirks = { query_wakes = true }
+
+[[device]]
+name = "HyperX Cloud III S Wireless"
+vid = 0x03F0
+pids = [0x06BE, 0x02CC]
+kind = "headset"
+engine = "hyperx"
+status = "source-verified"
+source = "HyperHeadset cloud_iii_s_wireless.rs and #36 (0C 02 03 GET, 0D 02 03 pushes, 01C0:0001 64-byte); HyperBatteryMonitor Cloud3SAlternateReceiverDevice.cs (02CC); HyperX-Cloud-2-Battery-Monitor MainForm.cpp (0xFF off state)"
+send = { usage_page = 0x01C0, usage = 1, input_len = 64, output_len = 64 }
+hyperx = "ngenuity3"

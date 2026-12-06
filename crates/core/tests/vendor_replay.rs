@@ -1489,10 +1489,11 @@ fn hyperx_universal_valid_wake_push_cancels_grace_without_enabling_interval_read
             .expect("documented dedicated universal collection");
         assert_eq!(selected.command_report_id(), Some(0x50));
         assert!(selected.reads(RX) && selected.sends(RX) && !selected.opens(OTHER));
-        hyperx_sent(hub.handle(HubInput::GroupArrived(group), 0), 64, &[]);
+        hyperx_sent(hub.handle(HubInput::GroupArrived(group), 0), 64, &[0x52, 1]);
         hyperx_sent(hub.handle(HubInput::Resume, 1), 64, &[]);
         hyperx_sent(hub.handle(HubInput::RefreshNow, 2), 64, &[]);
-        hyperx_input(&mut hub, 3, 64, &[0x51, 2, 35, 0], &[]);
+        hyperx_input(&mut hub, 3, 64, &[0x53, 1, 0], &[]);
+        hyperx_input(&mut hub, 4, 64, &[0x51, 2, 35, 0], &[]);
         assert!(hub.snapshot().is_empty());
         assert_eq!(hub.next_deadline(), None);
         hyperx_input(&mut hub, 10, 64, &[0xFB, 0x0A, 1], &[]);
@@ -1522,14 +1523,134 @@ fn hyperx_universal_valid_wake_push_cancels_grace_without_enabling_interval_read
             HubInput::SetIntervals([(reading.key.clone(), 1)].into()),
             2011,
         );
-        hyperx_sent(hub.handle(HubInput::RefreshNow, 600_000), 64, &[]);
-        hyperx_sent(hub.handle(HubInput::Resume, 600_001), 64, &[]);
+        hyperx_sent(hub.handle(HubInput::RefreshNow, 600_000), 64, &[0x52, 1]);
+        hyperx_input(&mut hub, 600_001, 64, &[0x53, 1, 0], &[]);
+        hyperx_sent(hub.handle(HubInput::Resume, 600_002), 64, &[0x52, 1]);
+        hyperx_input(&mut hub, 600_003, 64, &[0x53, 1, 0], &[]);
         hyperx_sent(
-            hub.handle(HubInput::Activity(reading.key), 600_002),
+            hub.handle(HubInput::Activity(reading.key), 600_004),
             64,
             &[],
         );
-        hyperx_sent(hub.handle(HubInput::Tick, 600_003), 64, &[]);
+        hyperx_sent(hub.handle(HubInput::Tick, 600_005), 64, &[]);
+    }
+}
+
+#[test]
+fn hyperx_universal_52_01_probe_reads_50_02_only_when_linked() {
+    let mut hub = hub();
+    hyperx_sent(
+        hub.handle(HubInput::GroupArrived(hyperx_universal_alpha()), 0),
+        64,
+        &[0x52, 1],
+    );
+    hyperx_input(&mut hub, 10, 64, &[0x53, 1, 1], &[0x50, 2]);
+    hyperx_input(&mut hub, 20, 64, &[0x51, 2, 83, 0, 26, 0, 0x40, 0x0F], &[]);
+    let reading = &hub.snapshot()[0];
+    assert_eq!(reading.presence, Presence::Online);
+    assert_eq!(reading.level, Some(Level::Percent(83)));
+    assert_eq!(reading.charge, Charge::NotCharging);
+    assert_eq!(reading.source, Source::Query);
+
+    hyperx_sent(hub.handle(HubInput::RefreshNow, 50_000), 64, &[0x52, 1]);
+    hyperx_input(&mut hub, 50_010, 64, &[0x53, 1, 0], &[]);
+    assert_eq!(hub.snapshot()[0].presence, Presence::Offline);
+
+    hyperx_input(&mut hub, 50_020, 64, &[0x53, 1, 1], &[]);
+    assert_eq!(hub.snapshot()[0].presence, Presence::Offline);
+}
+
+#[test]
+fn hyperx_ngenuity3_cloud_iii_s_replay_and_pushes() {
+    for pid in [0x06BE, 0x02CC] {
+        let mut hub = hub();
+        let group = HidGroup {
+            id: GroupId(1),
+            collections: vec![Collection {
+                id: RX,
+                vid: 0x03F0,
+                pid,
+                usage_page: 0x01C0,
+                usage: 1,
+                interface: Some(3),
+                input_len: 64,
+                input_report_05: None,
+                output_len: 64,
+                feature_len: 0,
+                product: String::new(),
+            }],
+        };
+        let selected = hub
+            .select_group(&group, |_, _| panic!("no metadata gate"))
+            .expect("cloud iii s collection");
+        assert_eq!(selected.command_report_id(), Some(0x0C));
+        assert!(selected.reads(RX) && selected.sends(RX));
+
+        hyperx_sent(
+            hub.handle(HubInput::GroupArrived(group), 0),
+            64,
+            &[0x0C, 0x02, 0x03, 0x01, 0x00, 0x02],
+        );
+        hyperx_input(
+            &mut hub,
+            10,
+            64,
+            &[0x0C, 0x02, 0x03, 0x01, 0x00, 0x02, 0x02],
+            &[0x0C, 0x02, 0x03, 0x01, 0x00, 0x06],
+        );
+        hyperx_input(
+            &mut hub,
+            20,
+            64,
+            &[0x0C, 0x02, 0x03, 0x01, 0x00, 0x06, 76],
+            &[0x0C, 0x02, 0x03, 0x01, 0x00, 0x48],
+        );
+        hyperx_input(
+            &mut hub,
+            30,
+            64,
+            &[0x0C, 0x02, 0x03, 0x01, 0x00, 0x48, 0x01],
+            &[],
+        );
+        let state = &hub.snapshot()[0];
+        assert_eq!(state.name, "HyperX Cloud III S Wireless");
+        assert_eq!(state.kind, DeviceKind::Headset);
+        assert_eq!(state.presence, Presence::Online);
+        assert_eq!(state.level, Some(Level::Percent(76)));
+        assert_eq!(state.charge, Charge::Charging);
+        assert_eq!(state.source, Source::Query);
+        assert!(state.reports_changes);
+
+        hyperx_input(&mut hub, 40, 64, &[0x0D, 0x02, 0x03, 0x00, 0x01, 77], &[]);
+        hyperx_input(&mut hub, 41, 64, &[0x0D, 0x02, 0x03, 0x00, 0x0A, 0x02], &[]);
+        let state = &hub.snapshot()[0];
+        assert_eq!(state.level, Some(Level::Percent(77)));
+        assert_eq!(state.charge, Charge::Full);
+        assert_eq!(state.source, Source::Push);
+
+        hyperx_input(&mut hub, 42, 64, &[0x0D, 0x02, 0x03, 0x00, 0x0C, 0x00], &[]);
+        assert_eq!(hub.snapshot()[0].presence, Presence::Offline);
+
+        hyperx_input(&mut hub, 43, 64, &[0x0D, 0x02, 0x03, 0x00, 0x0C, 0x01], &[]);
+        assert_eq!(hub.snapshot()[0].presence, Presence::Online);
+
+        hyperx_input(&mut hub, 44, 64, &[0x0D, 0x02, 0x03, 0x00, 0x0C, 0x00], &[]);
+        assert_eq!(hub.snapshot()[0].presence, Presence::Offline);
+
+        hyperx_sent(
+            hub.handle(HubInput::RefreshNow, 10_000),
+            64,
+            &[0x0C, 0x02, 0x03, 0x01, 0x00, 0x02],
+        );
+        hyperx_input(
+            &mut hub,
+            10_010,
+            64,
+            &[0x0C, 0x02, 0x03, 0x01, 0x00, 0x02, 0xFF],
+            &[],
+        );
+        assert_eq!(hub.snapshot()[0].presence, Presence::Offline);
+        assert_eq!(hub.snapshot()[0].level, Some(Level::Percent(77)));
     }
 }
 
@@ -1539,8 +1660,9 @@ fn hyperx_universal_sends_only_one_exact_fallback_after_a_valid_edge_without_a_p
     hyperx_sent(
         hub.handle(HubInput::GroupArrived(hyperx_universal_alpha()), 0),
         64,
-        &[],
+        &[0x52, 1],
     );
+    hyperx_input(&mut hub, 0, 64, &[0x53, 1, 0], &[]);
     for (collection, origin, width, prefix) in [
         (OTHER, ReportOrigin::Input, 64, &[0xFB, 0x0A, 1][..]),
         (RX, ReportOrigin::FeatureReply, 64, &[0xFB, 0x0A, 1]),
@@ -1620,8 +1742,9 @@ fn hyperx_universal_down_cancels_grace_and_pending_reply_without_refreshing_the_
     hyperx_sent(
         hub.handle(HubInput::GroupArrived(hyperx_universal_alpha()), 0),
         64,
-        &[],
+        &[0x52, 1],
     );
+    hyperx_input(&mut hub, 0, 64, &[0x53, 1, 0], &[]);
     hyperx_input(&mut hub, 1, 64, &[0xFB, 0x0A, 1], &[]);
     hyperx_input(&mut hub, 2, 64, &[0x51, 2, 67, 1, 26, 0, 0x21, 0x0F], &[]);
     let reading = hub.snapshot().remove(0);
@@ -1664,8 +1787,9 @@ fn hyperx_universal_status_down_cancels_wake(after_fallback: bool) {
     hyperx_sent(
         hub.handle(HubInput::GroupArrived(hyperx_universal_alpha()), 0),
         64,
-        &[],
+        &[0x52, 1],
     );
+    hyperx_input(&mut hub, 1, 64, &[0x53, 1, 0], &[]);
     hyperx_input(&mut hub, 10, 64, &[0xFB, 0x0A, 1], &[]);
     hyperx_input(&mut hub, 11, 64, &[0x51, 2, 74, 1, 26, 0, 0x9C, 0x0F], &[]);
     let mut expected = hub.snapshot().remove(0);
