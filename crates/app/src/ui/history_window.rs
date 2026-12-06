@@ -604,6 +604,8 @@ pub unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             }
+            layout(hwnd);
+            invalidate(hwnd);
         }
         WM_COMMAND => command(hwnd, (wp.0 & 0xFFFF) as i32, ((wp.0 >> 16) & 0xFFFF) as u32),
         WM_PAINT => paint(hwnd),

@@ -826,7 +826,13 @@ fn position(
         restore_task_buttons(w);
     }
 
-    let covered = unsafe { GetWindow(w.hwnd, GW_HWNDPREV) }.is_ok();
+    let target = RECT {
+        left: screen_left,
+        top: bar_rect.top,
+        right: screen_left.saturating_add(p.size.cx),
+        bottom: bar_rect.top.saturating_add(p.size.cy),
+    };
+    let covered = is_covered(w.hwnd, target);
     if w.pos == Some((left, p.size.cx)) && shown && !covered {
         return;
     }
@@ -843,6 +849,28 @@ fn position(
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         )
     };
+}
+
+fn is_covered(hwnd: HWND, target: RECT) -> bool {
+    let mut prev = unsafe { GetWindow(hwnd, GW_HWNDPREV) }.ok();
+    while let Some(sib) = prev {
+        if sib != hwnd && style_visible(sib) && rects_intersect(window_rect(sib), target) {
+            return true;
+        }
+        prev = unsafe { GetWindow(sib, GW_HWNDPREV) }.ok();
+    }
+    false
+}
+
+fn rects_intersect(a: RECT, b: RECT) -> bool {
+    a.left < a.right
+        && a.top < a.bottom
+        && b.left < b.right
+        && b.top < b.bottom
+        && a.left < b.right
+        && b.left < a.right
+        && a.top < b.bottom
+        && b.top < a.bottom
 }
 
 fn style_visible(hwnd: HWND) -> bool {
@@ -1934,5 +1962,51 @@ mod tests {
             select(&bars, &display2, device, |bar| can_place(bar, 400)),
             [(2, false)]
         );
+    }
+
+    #[test]
+    fn rects_intersect_only_for_non_empty_overlapping_rects() {
+        let target = RECT {
+            left: 100,
+            top: 1000,
+            right: 220,
+            bottom: 1048,
+        };
+        assert!(rects_intersect(
+            RECT {
+                left: 150,
+                top: 1010,
+                right: 300,
+                bottom: 1040,
+            },
+            target
+        ));
+        assert!(!rects_intersect(
+            RECT {
+                left: 0,
+                top: 1000,
+                right: 100,
+                bottom: 1048,
+            },
+            target
+        ));
+        assert!(!rects_intersect(
+            RECT {
+                left: 220,
+                top: 1000,
+                right: 340,
+                bottom: 1048,
+            },
+            target
+        ));
+        assert!(!rects_intersect(
+            RECT {
+                left: 150,
+                top: 1010,
+                right: 150,
+                bottom: 1040,
+            },
+            target
+        ));
     }
 }
