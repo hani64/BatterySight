@@ -2950,3 +2950,429 @@ fn compx17_offline_power_wake_and_preregistration_power_event() {
     );
     assert_eq!(hub.snapshot()[0].presence, Presence::Asleep);
 }
+
+fn sony_inzone_event(event_id: u8, event_type: u8, tid: u16, payload: &[u8]) -> Vec<u8> {
+    let hid_len = 12 + payload.len();
+    let mut frame = vec![0u8; 64];
+    frame[0] = 0x02;
+    frame[1] = hid_len as u8;
+    frame[2] = 0x04;
+    frame[3] = 0xFF;
+    frame[4] = (8 + payload.len()) as u8;
+    frame[5] = 0x00;
+    frame[6] = 0x96;
+    frame[7] = 0xC3;
+    frame[8] = 0x14;
+    frame[9] = event_id;
+    frame[10] = event_type;
+    frame[11] = (tid & 0xFF) as u8;
+    frame[12] = (tid >> 8) as u8;
+    frame[13..13 + payload.len()].copy_from_slice(payload);
+    let sum = frame[5..=hid_len]
+        .iter()
+        .fold(0u8, |acc, &byte| acc.wrapping_add(byte));
+    frame[hid_len + 1] = sum;
+    frame
+}
+
+#[test]
+fn sony_pulse3d_passive_reports_charging_and_disconnect() {
+    let group = HidGroup {
+        id: GroupId(1),
+        collections: vec![Collection {
+            id: RX,
+            vid: 0x054C,
+            pid: 0x0D5E,
+            usage_page: 0xFF01,
+            usage: 0x0020,
+            interface: Some(3),
+            input_len: 8,
+            input_report_05: None,
+            output_len: 0,
+            feature_len: 0,
+            product: String::new(),
+        }],
+    };
+    let mut hub = hub();
+    assert!(feed(&mut hub, HubInput::GroupArrived(group), 0).is_empty());
+    assert!(feed(&mut hub, HubInput::Tick, 100).is_empty());
+    assert!(feed(&mut hub, HubInput::RefreshNow, 500).is_empty());
+    assert!(hub.snapshot().is_empty());
+
+    assert_eq!(
+        report(&mut hub, &[0xB0, 0, 0, 70, 0x08, 0, 0, 0], 1_000),
+        [HubOutput::StateChanged]
+    );
+    let state = &hub.snapshot()[0];
+    assert_eq!(state.name, "Sony PULSE 3D Wireless Headset");
+    assert_eq!(state.kind, DeviceKind::Headset);
+    assert_eq!(state.via, Via::Receiver);
+    assert_eq!(state.level, Some(Level::Percent(70)));
+    assert_eq!(state.charge, Charge::Discharging);
+    assert_eq!(state.presence, Presence::Online);
+    assert_eq!(state.source, Source::Push);
+
+    assert_eq!(
+        report(&mut hub, &[0xB0, 0, 0, 0x80, 0x08, 0, 0, 0], 2_000),
+        [HubOutput::StateChanged]
+    );
+    let state = &hub.snapshot()[0];
+    assert_eq!(state.level, Some(Level::Percent(70)));
+    assert_eq!(state.charge, Charge::Charging);
+
+    assert_eq!(
+        report(&mut hub, &[0xB0, 0, 0, 70, 0x00, 0, 0, 0], 3_000),
+        [HubOutput::StateChanged]
+    );
+    assert_eq!(hub.snapshot()[0].presence, Presence::Offline);
+}
+
+#[test]
+fn sony_inzone_h5_and_h9_ii_query_push_and_link_events() {
+    let mut expected_req = vec![0u8; 64];
+    expected_req[..14].copy_from_slice(&[
+        0x02, 0x0C, 0x01, 0x00, 0xFC, 0x08, 0x96, 0xC3, 0x41, 0x04, 0x01, 0x02, 0x00, 0xA1,
+    ]);
+
+    for (pid, iface, usage, expected_name) in [
+        (0x0EBF, 0, 0x0002, "Sony INZONE H5"),
+        (0x0FA8, 5, 0x0001, "Sony INZONE H9 II"),
+    ] {
+        let group = HidGroup {
+            id: GroupId(1),
+            collections: vec![Collection {
+                id: RX,
+                vid: 0x054C,
+                pid,
+                usage_page: 0xFF04,
+                usage,
+                interface: Some(iface),
+                input_len: 64,
+                input_report_05: None,
+                output_len: 64,
+                feature_len: 0,
+                product: String::new(),
+            }],
+        };
+        let mut hub = hub();
+        assert!(hub.handle(HubInput::GroupArrived(group), 0).is_empty());
+        assert_eq!(
+            hub.handle(HubInput::Tick, 100),
+            [HubOutput::Send {
+                collection: RX,
+                kind: ReportKind::Output,
+                bytes: expected_req.clone(),
+                deadline: None,
+                set_id: None,
+            }]
+        );
+
+        let mut bad_hci_len = sony_inzone_event(0x04, 0x10, 2, &[0, 82]);
+        bad_hci_len[4] = 0;
+        assert!(
+            hub.handle(
+                HubInput::Report {
+                    collection: RX,
+                    origin: ReportOrigin::Input,
+                    bytes: bad_hci_len,
+                },
+                104,
+            )
+            .is_empty()
+        );
+
+        let mut bad_crc = sony_inzone_event(0x04, 0x10, 2, &[0, 82]);
+        bad_crc[15] ^= 1;
+        assert!(
+            hub.handle(
+                HubInput::Report {
+                    collection: RX,
+                    origin: ReportOrigin::Input,
+                    bytes: bad_crc,
+                },
+                105,
+            )
+            .is_empty()
+        );
+        assert!(
+            hub.handle(
+                HubInput::Report {
+                    collection: RX,
+                    origin: ReportOrigin::Input,
+                    bytes: sony_inzone_event(0x04, 0x10, 2, &[0, 101]),
+                },
+                106,
+            )
+            .is_empty()
+        );
+
+        assert_eq!(
+            hub.handle(
+                HubInput::Report {
+                    collection: RX,
+                    origin: ReportOrigin::Input,
+                    bytes: sony_inzone_event(0x04, 0x10, 2, &[0, 82]),
+                },
+                110,
+            ),
+            [HubOutput::StateChanged]
+        );
+        let state = &hub.snapshot()[0];
+        assert_eq!(state.name, expected_name);
+        assert_eq!(state.kind, DeviceKind::Headset);
+        assert_eq!(state.via, Via::Receiver);
+        assert_eq!(state.level, Some(Level::Percent(82)));
+        assert_eq!(state.charge, Charge::Discharging);
+        assert_eq!(state.presence, Presence::Online);
+        assert_eq!(state.source, Source::Query);
+
+        assert_eq!(
+            hub.handle(
+                HubInput::Report {
+                    collection: RX,
+                    origin: ReportOrigin::Input,
+                    bytes: sony_inzone_event(0x04, 0xA0, 1, &[1, 100]),
+                },
+                5_000,
+            ),
+            [HubOutput::StateChanged]
+        );
+        let state = &hub.snapshot()[0];
+        assert_eq!(state.level, Some(Level::Percent(100)));
+        assert_eq!(state.charge, Charge::Full);
+        assert_eq!(state.source, Source::Push);
+
+        assert_eq!(
+            hub.handle(
+                HubInput::Report {
+                    collection: RX,
+                    origin: ReportOrigin::Input,
+                    bytes: sony_inzone_event(0x01, 0xA0, 1, &[0]),
+                },
+                6_000,
+            ),
+            [HubOutput::StateChanged]
+        );
+        assert_eq!(hub.snapshot()[0].presence, Presence::Offline);
+
+        assert_eq!(
+            hub.handle(
+                HubInput::Report {
+                    collection: RX,
+                    origin: ReportOrigin::Input,
+                    bytes: sony_inzone_event(0x01, 0xA0, 1, &[1]),
+                },
+                7_000,
+            ),
+            [
+                HubOutput::Send {
+                    collection: RX,
+                    kind: ReportKind::Output,
+                    bytes: expected_req.clone(),
+                    deadline: None,
+                    set_id: None,
+                },
+                HubOutput::StateChanged,
+            ]
+        );
+
+        assert_eq!(
+            hub.handle(
+                HubInput::Report {
+                    collection: RX,
+                    origin: ReportOrigin::Input,
+                    bytes: sony_inzone_event(0x04, 0x10, 2, &[1, 90]),
+                },
+                7_010,
+            ),
+            [HubOutput::StateChanged]
+        );
+        let state = &hub.snapshot()[0];
+        assert_eq!(state.presence, Presence::Online);
+        assert_eq!(state.level, Some(Level::Percent(90)));
+        assert_eq!(state.charge, Charge::Charging);
+        assert_eq!(state.source, Source::Query);
+
+        assert_eq!(
+            hub.handle(HubInput::RefreshNow, 7_500),
+            [HubOutput::Send {
+                collection: RX,
+                kind: ReportKind::Output,
+                bytes: expected_req.clone(),
+                deadline: None,
+                set_id: None,
+            }]
+        );
+        assert_eq!(
+            hub.handle(
+                HubInput::Report {
+                    collection: RX,
+                    origin: ReportOrigin::Input,
+                    bytes: sony_inzone_event(0x04, 0x10, 2, &[0, 0xFF]),
+                },
+                7_510,
+            ),
+            [HubOutput::StateChanged]
+        );
+        assert_eq!(hub.snapshot()[0].presence, Presence::Offline);
+        assert_eq!(
+            hub.handle(
+                HubInput::Report {
+                    collection: RX,
+                    origin: ReportOrigin::Input,
+                    bytes: sony_inzone_event(0x04, 0x10, 2, &[0, 82]),
+                },
+                7_520,
+            ),
+            [HubOutput::StateChanged]
+        );
+        assert_eq!(hub.snapshot()[0].presence, Presence::Online);
+        assert_eq!(hub.snapshot()[0].source, Source::Push);
+
+        assert_eq!(
+            hub.handle(
+                HubInput::Report {
+                    collection: RX,
+                    origin: ReportOrigin::Input,
+                    bytes: sony_inzone_event(0x01, 0xA0, 1, &[0]),
+                },
+                8_000,
+            ),
+            [HubOutput::StateChanged]
+        );
+        assert_eq!(hub.snapshot()[0].presence, Presence::Offline);
+
+        assert_eq!(
+            hub.handle(
+                HubInput::Report {
+                    collection: RX,
+                    origin: ReportOrigin::Input,
+                    bytes: sony_inzone_event(0x01, 0xA0, 1, &[1]),
+                },
+                9_000,
+            ),
+            [
+                HubOutput::Send {
+                    collection: RX,
+                    kind: ReportKind::Output,
+                    bytes: expected_req.clone(),
+                    deadline: None,
+                    set_id: None,
+                },
+                HubOutput::StateChanged,
+            ]
+        );
+        assert_eq!(hub.snapshot()[0].presence, Presence::Online);
+
+        assert!(
+            hub.handle(
+                HubInput::Report {
+                    collection: RX,
+                    origin: ReportOrigin::Input,
+                    bytes: sony_inzone_event(0x01, 0xA0, 1, &[1]),
+                },
+                9_010,
+            )
+            .is_empty()
+        );
+
+        assert_eq!(
+            hub.handle(
+                HubInput::Report {
+                    collection: RX,
+                    origin: ReportOrigin::Input,
+                    bytes: sony_inzone_event(0x01, 0xA0, 1, &[0]),
+                },
+                9_020,
+            ),
+            [HubOutput::StateChanged]
+        );
+        assert_eq!(hub.snapshot()[0].presence, Presence::Offline);
+    }
+
+    let offline_start = HidGroup {
+        id: GroupId(9),
+        collections: vec![Collection {
+            id: RX,
+            vid: 0x054C,
+            pid: 0x0EBF,
+            usage_page: 0xFF04,
+            usage: 0x0002,
+            interface: Some(0),
+            input_len: 64,
+            input_report_05: None,
+            output_len: 64,
+            feature_len: 0,
+            product: String::new(),
+        }],
+    };
+    let mut hub = hub();
+    assert!(
+        hub.handle(HubInput::GroupArrived(offline_start), 0)
+            .is_empty()
+    );
+    assert_eq!(
+        hub.handle(HubInput::Tick, 100),
+        [HubOutput::Send {
+            collection: RX,
+            kind: ReportKind::Output,
+            bytes: expected_req.clone(),
+            deadline: None,
+            set_id: None,
+        }]
+    );
+    assert!(
+        hub.handle(
+            HubInput::Report {
+                collection: RX,
+                origin: ReportOrigin::Input,
+                bytes: sony_inzone_event(0x04, 0x10, 2, &[0, 0xFF]),
+            },
+            110,
+        )
+        .is_empty()
+    );
+    assert!(hub.snapshot().is_empty());
+
+    assert_eq!(
+        hub.handle(
+            HubInput::Report {
+                collection: RX,
+                origin: ReportOrigin::Input,
+                bytes: sony_inzone_event(0x01, 0xA0, 1, &[1]),
+            },
+            5_000,
+        ),
+        [HubOutput::Send {
+            collection: RX,
+            kind: ReportKind::Output,
+            bytes: expected_req,
+            deadline: None,
+            set_id: None,
+        }]
+    );
+    assert!(
+        hub.handle(
+            HubInput::Report {
+                collection: RX,
+                origin: ReportOrigin::Input,
+                bytes: sony_inzone_event(0x01, 0xA0, 1, &[1]),
+            },
+            5_005,
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        hub.handle(
+            HubInput::Report {
+                collection: RX,
+                origin: ReportOrigin::Input,
+                bytes: sony_inzone_event(0x04, 0x10, 2, &[0, 75]),
+            },
+            5_010,
+        ),
+        [HubOutput::StateChanged]
+    );
+    assert_eq!(hub.snapshot()[0].level, Some(Level::Percent(75)));
+    assert_eq!(hub.snapshot()[0].source, Source::Query);
+}

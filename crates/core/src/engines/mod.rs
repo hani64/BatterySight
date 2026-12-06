@@ -4,6 +4,7 @@ pub mod hidpp;
 mod hyperx;
 pub mod rapoo;
 mod sonix;
+mod sony;
 pub mod steelseries;
 
 use crate::catalog::{Catalog, CollectionSelector, DeviceEntry, EngineKind};
@@ -17,6 +18,7 @@ use hidpp::HidppEngine;
 use hyperx::HyperxEngine;
 use rapoo::RapooEngine;
 use sonix::SonixEngine;
+use sony::SonyHeadsetEngine;
 use steelseries::SteelseriesEngine;
 
 pub(crate) use sonix::OPERATION_BUDGET as SONIX_OPERATION_BUDGET;
@@ -59,6 +61,10 @@ enum Roles {
         command: CollectionId,
         report_id: u8,
     },
+    SonyHeadset {
+        collection: CollectionId,
+        report_id: Option<u8>,
+    },
 }
 
 impl Selection {
@@ -72,6 +78,7 @@ impl Selection {
             Roles::Hyperx { command, .. }
             | Roles::CorsairVoid { command, .. }
             | Roles::Compx17 { command, .. } => id == *command,
+            Roles::SonyHeadset { collection, .. } => id == *collection,
             Roles::Sonix { events, .. } => Some(id) == *events,
         }
     }
@@ -93,6 +100,7 @@ impl Selection {
             Roles::Sonix { .. } => EngineKind::Sonix,
             Roles::CorsairVoid { .. } => EngineKind::CorsairVoid,
             Roles::Compx17 { .. } => EngineKind::Compx17,
+            Roles::SonyHeadset { .. } => EngineKind::SonyHeadset,
         }
     }
 
@@ -108,6 +116,7 @@ impl Selection {
             | Roles::CorsairVoid { report_id, .. }
             | Roles::Compx17 { report_id, .. } => Some(report_id),
             Roles::Sonix { .. } => Some(sonix::FEATURE_ID),
+            Roles::SonyHeadset { report_id, .. } => report_id,
             Roles::Rapoo { .. } => None,
         }
     }
@@ -120,6 +129,10 @@ impl Selection {
             Roles::Sonix { command, .. } if id == command => Some(sonix::COMMAND_ROLE),
             Roles::CorsairVoid { command, .. } if id == command => Some(corsair_void::COMMAND_ROLE),
             Roles::Compx17 { command, .. } if id == command => Some(compx17::COMMAND_ROLE),
+            Roles::SonyHeadset {
+                collection,
+                report_id: Some(_),
+            } if id == collection => Some(sony::COMMAND_ROLE),
             _ => None,
         }
     }
@@ -139,6 +152,9 @@ impl Selection {
                 | Roles::CorsairVoid { command, .. }
                 | Roles::Compx17 { command, .. } => {
                     group.collections.iter().any(|c| c.id == *command)
+                }
+                Roles::SonyHeadset { collection, .. } => {
+                    group.collections.iter().any(|c| c.id == *collection)
                 }
                 Roles::Sonix { command, events } => {
                     group.collections.iter().any(|c| c.id == *command)
@@ -211,6 +227,16 @@ impl Selection {
                 let command = group.collections.iter().find(|c| c.id == command)?;
                 Some(Box::new(Compx17Engine::from_selection(
                     group.id, command, entry,
+                )?))
+            }
+            Roles::SonyHeadset { collection, .. } => {
+                if group.id != self.group {
+                    return None;
+                }
+                let entry = catalog.devices().get(self.direct?)?;
+                let collection = group.collections.iter().find(|c| c.id == collection)?;
+                Some(Box::new(SonyHeadsetEngine::from_selection(
+                    group.id, collection, entry,
                 )?))
             }
         }
@@ -395,6 +421,22 @@ fn match_roles(
             Match::Denied => Match::Denied,
         };
     }
+    if let Some((index, entry)) = direct
+        && entry.engine == EngineKind::SonyHeadset
+    {
+        return match SonyHeadsetEngine::match_collection(group, entry, product) {
+            Match::Unique((collection, report_id)) => Match::Unique(Selection {
+                group: group.id,
+                direct: Some(index),
+                roles: Roles::SonyHeadset {
+                    collection,
+                    report_id,
+                },
+            }),
+            Match::Absent => Match::Absent,
+            Match::Denied => Match::Denied,
+        };
+    }
 
     let receive = direct.and_then(|(_, entry)| entry.receive.as_ref());
     let send = direct.and_then(|(_, entry)| entry.send.as_ref());
@@ -475,6 +517,7 @@ pub fn shared_key(key: &DeviceKey) -> bool {
         || SonixEngine::is_fallback_key(key)
         || CorsairVoidEngine::is_fallback_key(key)
         || Compx17Engine::is_fallback_key(key)
+        || SonyHeadsetEngine::is_fallback_key(key)
 }
 
 #[cfg(test)]
@@ -879,6 +922,59 @@ source = "Linux hid-logitech-hidpp"
             bytes[1] = cmd;
             bytes[16] = 0x55u8.wrapping_sub(0x08u8.wrapping_add(cmd));
             assert!(!allowed(role, ReportKind::Output, &bytes));
+        }
+    }
+
+    #[test]
+    fn sony_pulse3d_is_passive_and_inzone_allowlists_only_battery_get() {
+        use crate::engine::write_allowed;
+        use crate::hid::ReportKind;
+        use crate::scheduler::GrantId;
+
+        let catalog = Catalog::builtin();
+
+        let mut pulse = group(0x054C, 0xFF01, 0x0020, 8);
+        pulse.collections[0].pid = 0x0D5E;
+        pulse.collections[0].interface = Some(3);
+        pulse.collections[0].input_len = 8;
+        pulse.collections[0].output_len = 0;
+        let pulse_sel = select(&pulse, &catalog).expect("pulse 3d collection");
+        assert!(pulse_sel.reads(pulse.collections[0].id));
+        assert!(!pulse_sel.sends(pulse.collections[0].id));
+        assert_eq!(pulse_sel.command_report_id(), None);
+        let pulse_engine = pulse_sel.engine(&pulse, &catalog).unwrap();
+        assert!(pulse_engine.allowed_writes().is_empty());
+
+        let mut inzone = group(0x054C, 0xFF04, 0x0002, 64);
+        inzone.collections[0].pid = 0x0EBF;
+        inzone.collections[0].interface = Some(0);
+        inzone.collections[0].input_len = 64;
+        inzone.collections[0].output_len = 64;
+        let id = inzone.collections[0].id;
+        let inzone_sel = select(&inzone, &catalog).expect("inzone h5 collection");
+        let inzone_engine = inzone_sel.engine(&inzone, &catalog).unwrap();
+        let role = inzone_sel.send_role(id).unwrap();
+        let allowed = |role, kind, bytes: &[u8]| {
+            write_allowed(&*inzone_engine, role, kind, bytes, GrantId(1)).is_some()
+        };
+
+        assert_eq!(inzone_engine.allowed_writes().len(), 1);
+        let mut get_batt = [0u8; 64];
+        get_batt[..14].copy_from_slice(&[
+            0x02, 0x0C, 0x01, 0x00, 0xFC, 0x08, 0x96, 0xC3, 0x41, 0x04, 0x01, 0x02, 0x00, 0xA1,
+        ]);
+        assert!(allowed(role, ReportKind::Output, &get_batt));
+        assert!(!allowed(CollectionRole(2), ReportKind::Output, &get_batt));
+        assert!(!allowed(role, ReportKind::SetFeature, &get_batt));
+        assert!(!allowed(role, ReportKind::GetFeature, &get_batt));
+        assert!(!allowed(role, ReportKind::Output, &get_batt[..63]));
+        for index in 0..get_batt.len() {
+            get_batt[index] ^= 1;
+            assert!(
+                !allowed(role, ReportKind::Output, &get_batt),
+                "byte {index}"
+            );
+            get_batt[index] ^= 1;
         }
     }
 }
