@@ -41,3 +41,66 @@ kind = "mouse"
 engine = "hidpp"
 status = "source-verified"
 source = "G HUB core/data/devices/devices_0001.json (pro_x_wireless_mouse: displayName PRO X SUPERLIGHT, interfaces 046d_4093 and 046d_c094); the same mouse on its USB cable, untested on hardware"
+
+[[device]]
+name = "G933 Artemis Spectrum"
+vid = 0x046D
+pids = [0x0A5B]
+kind = "headset"
+engine = "hidpp"
+status = "source-verified"
+source = "HeadsetControl lib/devices/logitech_g633_g933_935.hpp (0x0A5B wireless HID++ 2.0 0x1F20 voltage curve)"
+
+[[device]]
+name = "G935 Wireless Gaming Headset"
+vid = 0x046D
+pids = [0x0A87]
+kind = "headset"
+engine = "hidpp"
+status = "source-verified"
+source = "HeadsetControl lib/devices/logitech_g633_g933_935.hpp (0x0A87 wireless HID++ 2.0 0x1F20 voltage curve)"
+
+[[device]]
+name = "G533 Wireless Gaming Headset"
+vid = 0x046D
+pids = [0x0A66]
+kind = "headset"
+engine = "hidpp"
+status = "source-verified"
+source = "HeadsetControl lib/devices/logitech_g533.hpp (0x0A66 wireless HID++ 2.0)"
+
+[[device]]
+name = "G535 LIGHTSPEED Wireless Gaming Headset"
+vid = 0x046D
+pids = [0x0AC4]
+kind = "headset"
+engine = "hidpp"
+status = "source-verified"
+source = "HeadsetControl lib/devices/logitech_g535.hpp (0x0AC4 wireless HID++ 2.0)"
+
+[[device]]
+name = "G733 LIGHTSPEED Wireless Gaming Headset"
+vid = 0x046D
+pids = [0x0AB5, 0x0AFE, 0x0B1F]
+kind = "headset"
+engine = "hidpp"
+status = "source-verified"
+source = "HeadsetControl lib/devices/logitech_g633_g933_935.hpp (0x0AB5, 0x0AFE, 0x0B1F G733 wireless variants)"
+
+[[device]]
+name = "PRO X 2 LIGHTSPEED Gaming Headset"
+vid = 0x046D
+pids = [0x0AF7, 0x0AFB, 0x0AFC]
+kind = "headset"
+engine = "hidpp"
+status = "source-verified"
+source = "HeadsetControl lib/devices/logitech_gpro_x2_lightspeed.hpp (0x0AF7) and lib/devices/logitech_gpro.hpp (0x0AFB, 0x0AFC)"
+
+[[device]]
+name = "G522 LIGHTSPEED Wireless Gaming Headset"
+vid = 0x046D
+pids = [0x0B18]
+kind = "headset"
+engine = "hidpp"
+status = "source-verified"
+source = "HeadsetControl lib/devices/logitech_g522_lightspeed.hpp (0x0B18 wireless HID++ 2.0)"
