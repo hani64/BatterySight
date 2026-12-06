@@ -5,7 +5,7 @@ pids = [0x0D5E]
 kind = "headset"
 engine = "sony-headset"
 status = "source-verified"
-source = "Sapd/HeadsetControl lib/devices/sony_pulse_3d.hpp:23-38,44-52,73-76,133-161: passive 8-byte 0xB0 status report on interface 3 FF01:0020 (zero writes)"
+source = "HeadsetControl lib/devices/sony_pulse_3d.hpp:23-38,44-52,73-76,133-161: passive 8-byte 0xB0 status report on interface 3 FF01:0020 (zero writes)"
 receive = { interface = 3, usage_page = 0xFF01, usage = 0x0020, input_len = 8 }
 sony = "pulse3d"
 
@@ -16,7 +16,7 @@ pids = [0x0EBF]
 kind = "headset"
 engine = "sony-headset"
 status = "source-verified"
-source = "Sapd/HeadsetControl lib/devices/sony_inzone_h5.hpp:22-25,40-44 and protocols/sony_inzone_protocol.hpp:31-66,101-129,443-529: 64-byte report 02 vendor HCI on interface 0 FF04:0002"
+source = "HeadsetControl lib/devices/sony_inzone_h5.hpp:22-25,40-44 and protocols/sony_inzone_protocol.hpp:31-66,101-129,443-529: 64-byte report 02 vendor HCI on interface 0 FF04:0002"
 send = { interface = 0, usage_page = 0xFF04, usage = 0x0002, input_len = 64, output_len = 64 }
 sony = "inzone"
 
@@ -27,6 +27,6 @@ pids = [0x0FA8]
 kind = "headset"
 engine = "sony-headset"
 status = "source-verified"
-source = "Sapd/HeadsetControl lib/devices/sony_inzone_h9_ii.hpp:21-24,42-46 and protocols/sony_inzone_protocol.hpp:31-66,101-129,443-529: 64-byte report 02 vendor HCI on interface 5 FF04:0001"
+source = "HeadsetControl lib/devices/sony_inzone_h9_ii.hpp:21-24,42-46 and protocols/sony_inzone_protocol.hpp:31-66,101-129,443-529: 64-byte report 02 vendor HCI on interface 5 FF04:0001"
 send = { interface = 5, usage_page = 0xFF04, usage = 0x0001, input_len = 64, output_len = 64 }
 sony = "inzone"
