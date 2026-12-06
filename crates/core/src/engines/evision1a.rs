@@ -235,13 +235,9 @@ impl Engine for Evision1aEngine {
         self.group_key.clone()
     }
 
-    fn group_one_shots(&self) -> bool {
-        true
-    }
-
     fn on_grant(&mut self, grant: &Grant, now: Ms) -> Vec<Action> {
-        let for_us =
-            grant.subject == self.group_key || (self.registered && grant.subject == self.key);
+        let for_us = (!self.registered && grant.subject == self.group_key)
+            || (self.registered && grant.subject == self.key);
         if !for_us || now > grant.expires_ms || grant.max_requests == 0 {
             return Vec::new();
         }

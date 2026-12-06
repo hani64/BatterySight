@@ -3458,6 +3458,8 @@ fn evision1a_vgn_and_atk_keyboards_query_sleep_and_product_gate() {
         );
         assert_eq!(hub.snapshot()[0].presence, Presence::Asleep);
         assert_eq!(hub.snapshot()[0].level, Some(Level::Percent(93)));
+        assert!(hub.handle(HubInput::RefreshNow, 10_000).is_empty());
+        assert!(hub.handle(HubInput::Resume, 20_000).is_empty());
     }
 
     let unknown_320f = HidGroup {
