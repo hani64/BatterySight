@@ -47,6 +47,7 @@
 
 - Re-checks the preselected collection's descriptor at engine construction (cached PnP product gates are enforced only during pre-open admission).
 - `decode` returns `None` for non-matching frames and `Some(None)` for documented unavailable percentage values.
+- Nordic (`0x07`) frames require a non-zero link/sensor byte (`bytes[1] != 0`, excluding `0xB0..=0xB3`, with low connection nibble `0` wireless or `2` wired), at least one non-zero X/Y DPI byte (`bytes[3..7]`), and a valid status/level pair: `bytes[7]` in `1..=2` accepts `0..=100%`, while `bytes[7] == 0` (observed as level-valid on Nordic V2 firmware) requires `percent` in `1..=100` so all-zero or unlinked frames (`[0x07, 0x00, ...]`, zeroed DPI, or `state = 0, percent = 0`) are ignored and never emit a false `0%` Online reading or wake an asleep mouse. CH584 (`0x08`) requires `bytes[1] != 0` with `bytes[7]` in `1..=2`.
 - Optional model PID fields are not unit IDs (`0` may appear on padded Windows reads).
 - `RefreshNow`, `Arrival`, and `Resume` passively observe the existing reader with no writes or deadlines.
 - `0x7F` heartbeats prove presence without refreshing the last measurement's timestamp/age; status charging bits are left unknown where public sources disagree.

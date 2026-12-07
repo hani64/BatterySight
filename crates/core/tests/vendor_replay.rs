@@ -196,6 +196,14 @@ fn rapoo_vt3_pro_max_and_nordic_v2_catalog_entries_replay() {
         98,
         Via::Receiver,
     );
+    let mut vt3_pro_max = hub();
+    feed(
+        &mut vt3_pro_max,
+        HubInput::GroupArrived(group(collection(0x1244, 2, 7))),
+        0,
+    );
+    assert!(report(&mut vt3_pro_max, &[0xBB, 0xB0, 0x51, 0x20, 3, 2, 0x7F], 10).is_empty());
+    assert!(vt3_pro_max.snapshot().is_empty());
     for (dongle, wired, name) in [
         (0x14A1, 0x46A1, "Rapoo VT3 Air / VT0 Air MAX"),
         (0x14A2, 0x46A2, "Rapoo VT3S Air Max"),
@@ -217,6 +225,90 @@ fn rapoo_vt3_pro_max_and_nordic_v2_catalog_entries_replay() {
         status[1] = 0x22;
         replay(collection(wired, 2, 19), &status, name, 65, Via::Usb);
     }
+}
+
+#[test]
+fn rapoo_nordic_rejects_zeroed_and_unlinked_frames_before_registration_and_while_asleep() {
+    let mut all_zero_19 = [0u8; 19];
+    all_zero_19[0] = 0x07;
+    let mut all_zero_13 = [0u8; 13];
+    all_zero_13[0] = 0x07;
+    let mut zero_link_state0 = NORDIC;
+    zero_link_state0[1] = 0x00;
+    zero_link_state0[7] = 0;
+    let mut zero_link_state1 = NORDIC;
+    zero_link_state1[1] = 0x00;
+    zero_link_state1[7] = 1;
+    let mut unlinked_zero_body = [0u8; 19];
+    unlinked_zero_body[0] = 0x07;
+    unlinked_zero_body[1] = 0x20;
+    let mut unlinked_zero_dpi = [0u8; 19];
+    unlinked_zero_dpi[0] = 0x07;
+    unlinked_zero_dpi[1] = 0x20;
+    unlinked_zero_dpi[7] = 1;
+    let mut state0_zero_pct = NORDIC;
+    state0_zero_pct[7] = 0;
+    state0_zero_pct[8] = 0;
+
+    let mut fresh_short = hub();
+    feed(
+        &mut fresh_short,
+        HubInput::GroupArrived(group(collection(0x1423, 2, 13))),
+        0,
+    );
+    assert!(report(&mut fresh_short, &all_zero_13, 10).is_empty());
+    assert!(fresh_short.snapshot().is_empty());
+
+    let mut hub = hub();
+    feed(
+        &mut hub,
+        HubInput::GroupArrived(group(collection(0x14A1, 2, 19))),
+        0,
+    );
+    for invalid in [
+        &all_zero_19[..],
+        &zero_link_state0,
+        &zero_link_state1,
+        &unlinked_zero_body,
+        &unlinked_zero_dpi,
+        &state0_zero_pct,
+    ] {
+        assert!(
+            report(&mut hub, invalid, 10).is_empty(),
+            "before registration: {invalid:02X?}"
+        );
+    }
+    assert!(hub.snapshot().is_empty());
+    assert_eq!(hub.next_deadline(), None);
+
+    let mut valid = NORDIC;
+    valid[7] = 0;
+    valid[13..15].copy_from_slice(&0x46A1u16.to_le_bytes());
+    assert_eq!(report(&mut hub, &valid, 100), [HubOutput::StateChanged]);
+    assert_eq!(
+        feed(&mut hub, HubInput::Tick, 60_100),
+        [HubOutput::StateChanged]
+    );
+    let asleep = hub.snapshot();
+    assert_eq!(asleep[0].presence, Presence::Asleep);
+    assert_eq!(asleep[0].level, Some(Level::Percent(65)));
+    assert_eq!(hub.next_deadline(), None);
+
+    for invalid in [
+        &all_zero_19[..],
+        &zero_link_state0,
+        &zero_link_state1,
+        &unlinked_zero_body,
+        &unlinked_zero_dpi,
+        &state0_zero_pct,
+    ] {
+        assert!(
+            report(&mut hub, invalid, 70_000).is_empty(),
+            "while asleep: {invalid:02X?}"
+        );
+    }
+    assert_eq!(hub.snapshot(), asleep);
+    assert_eq!(hub.next_deadline(), None);
 }
 
 #[test]

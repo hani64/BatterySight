@@ -44,7 +44,7 @@
 | SteelSeries | Arctis Nova 7, Nova 5, Nova 3P/3X, Arctis 7+, GameBuds, Nova Pro Wireless, Nova Pro Omni, Nova Elite | Untested |
 | HyperX | Cloud III, Cloud II Core, Cloud Alpha, Cloud Alpha 2 (Wireless), Pulsefire Haste 2 Wireless | Untested |
 | Pulsar | Mice on Fusion2 1K/8K and Feinmann 8K dongles | Untested |
-| Rapoo | VT7, VT2 Pro Max, VT9 Pro V2, VT1 SE, VT7 SE, VT9 Pro, VT3 Pro | Untested |
+| Rapoo | VT7, VT2 Pro Max, VT9 Pro V2, VT1 SE, VT7 SE, VT9 Pro, VT3 Pro, VT3 Pro Max, VT3 Air / VT0 Air MAX, VT3S Air Max, VT3/VT3S Pro V2, VT3 Max V2, VT3 Max Master V2, VT7/VT7S Pro V2, VT9 Air Max V2, VT0, VT0 Max | Untested |
 
 **Untested** devices are built from public protocol documentation but not yet tried on the hardware. Own one? Please [tell us how it goes](https://github.com/hani64/BatterySight/issues/new/choose). Missing yours? [Ask for it](https://github.com/hani64/BatterySight/issues/new/choose).
 
@@ -76,7 +76,7 @@
 | HyperX Pulsefire Haste 2 Wireless | Receiver, 03F0: 0F98 | As Cloud Alpha 2 |
 | Pulsar Fusion2 1K, 8K | Receiver, 3710: 5402, 5403 | Mouse reports on link-up; asked when found, on resume, "Refresh now", once on a silent link-up, and while linked at the "Check battery while in use" interval (default 10 min, min 1 min) |
 | Pulsar Feinmann 8K | Receiver, 3710: 5404 | Asked only when found, on resume, "Refresh now" |
-| Rapoo VT7, VT2 Pro Max, VT9 Pro V2, VT1 SE, VT7 SE, VT9 Pro (1st gen, 185A), VT3 Pro | Receiver/cable, 24AE: 1413/4613, 1423, 14A9/46A9, 1A11/4A11, 1A00/4A00, 1205, 185A, 1215/4415 | Never asked: listens to the status the mouse sends while used; asleep after 60 s without one. No charging state |
+| Rapoo VT7, VT2 Pro Max, VT9 Pro V2, VT1 SE, VT7 SE, VT9 Pro (1st gen, 185A), VT3 Pro, VT3 Pro Max, VT3 Air / VT0 Air MAX, VT3S Air Max, VT3 Pro V2, VT3S Pro V2, VT3 Max V2, VT3 Max Master V2, VT7 Pro V2, VT7S Pro V2, VT9 Air Max V2, VT0, VT0 Max | Receiver/cable, 24AE: 1413/4613, 1423, 14A9/46A9, 1A11/4A11, 1A00/4A00, 1205, 185A, 1215/4415, 1244, 14A1/46A1, 14A2/46A2, 14A5/46A5, 14A6/46A6, 1B06/4B06, 146D/466D, 14A7/46A7, 14A8/46A8, 1B10/4B10, 1410/4610, 1420/4620 | Never asked: listens to the status the mouse sends while used; asleep after 60 s without one. No charging state |
 | Corsair Void / Void Pro / Void Elite Wireless, HS70 / HS70 Pro Wireless | Dongle, 1B1C: 0A14, 0A16, 0A1A, 0A2B, 0A38, 0A4F, 0A51, 0A55, 0A75, 1B23, 1B27 | Headset pushes `0x64` status; asked once when found, on resume, and "Refresh now" (charging hides inflated raw level until full) |
 
 </details>

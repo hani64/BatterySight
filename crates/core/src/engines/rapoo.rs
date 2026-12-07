@@ -126,15 +126,33 @@ impl RapooEngine {
         }
         let percent = match self.config.report {
             RapooReport::Nordic | RapooReport::Ch584 => {
-                let (report_id, valid_state) = match self.config.report {
-                    RapooReport::Nordic => (0x07, matches!(bytes.get(7), Some(0..=2))),
-                    _ => (0x08, matches!(bytes.get(7), Some(1 | 2))),
-                };
-                let &[id, link, _, _, _, _, _, _, percent, ..] = bytes else {
+                let &[
+                    id,
+                    link,
+                    _,
+                    dpi_x_lo,
+                    dpi_x_hi,
+                    dpi_y_lo,
+                    dpi_y_hi,
+                    state,
+                    percent,
+                    ..,
+                ] = bytes
+                else {
                     return None;
                 };
+                let (report_id, valid_state, has_dpi) = match self.config.report {
+                    RapooReport::Nordic => (
+                        0x07,
+                        matches!(state, 1 | 2) || (state == 0 && percent > 0),
+                        (dpi_x_lo | dpi_x_hi | dpi_y_lo | dpi_y_hi) != 0,
+                    ),
+                    _ => (0x08, matches!(state, 1 | 2), true),
+                };
                 if !valid_state
+                    || !has_dpi
                     || id != report_id
+                    || link == 0
                     || matches!(link, 0xB0..=0xB3)
                     || !matches!(link & 0x0F, 0 | 2)
                 {

@@ -95,7 +95,7 @@ engine = "rapoo"
 status = "source-verified"
 source = "rapoo_battery README.md:10,22-38 (c70e3ae): hardware capture of VT3 Pro Max 24AE:1244 sending 7-byte BB B0 on FF00:0002 every ~3 s"
 receive = { usage_page = 0xFF00, usage = 0x0002, input_len = 7 }
-rapoo = { report = "legacy-with-unknown-level" }
+rapoo = { report = "legacy" }
 
 [[device]]
 name = "Rapoo VT3 Air / VT0 Air MAX"
