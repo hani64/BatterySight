@@ -61,7 +61,9 @@ Implemented in `crates/core/src/engines/hidpp/` (`mod.rs`, `frame.rs`, `discover
 `crates/core/src/engines/hidpp/curves.rs` converts millivolts to whole percent (linear interpolation, floored):
 
 - `VoltageCurve::SolaarLiIon` (`SOLAAR_LIION`): Solaar `hidpp20.py` `estimate_battery_level_percentage` (for `0x1001`).
-- `VoltageCurve::HeadsetControlG633` (`HEADSETCONTROL_G633`): HeadsetControl `logitech_calibrations.hpp` `LOGITECH_G633` (default for `0x1F20`).
+- `VoltageCurve::HeadsetControlG633` (`HEADSETCONTROL_G633`, `"headsetcontrol-g633"` quirk): HeadsetControl `logitech_calibrations.hpp` `LOGITECH_G633` (default for `0x1F20`, used by G933, G935, and G733).
+- `VoltageCurve::HeadsetControlG533` (`HEADSETCONTROL_G533`, `"headsetcontrol-g533"` quirk): HeadsetControl `logitech_calibrations.hpp` `LOGITECH_G533` (for G533 `046D:0A66`).
+- `VoltageCurve::HeadsetControlG535` (`HEADSETCONTROL_G535`, `"headsetcontrol-g535"` quirk): HeadsetControl `logitech_calibrations.hpp` `LOGITECH_G535` (for G535 `046D:0AC4`).
 - `VoltageCurve::ProXWirelessGhub` (`PRO_X_WIRELESS_GHUB`, `"pro-x-wireless-ghub"` quirk): G HUB `pro_headset/pro_x_wireless_headset_battery.xml` discharge table plus `<charging format="charging_topping">` constant-current ascending (`PRO_X_WIRELESS_GHUB_ASCENDING`) and constant-voltage descending (`PRO_X_WIRELESS_GHUB_DESCENDING`) tables (volts × 1000, SoC × 100 floored).
 - **`ChargeTrack`** models G HUB's charging continuity:
   - Peak region starts 20 mV below the ascending top (`4275 mV`); a `10 mV` (`topping_fall_mv`) drop from a peak in that region transitions from ascending to descending (topping) while filtering reading noise.

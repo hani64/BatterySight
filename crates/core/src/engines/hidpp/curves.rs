@@ -6,6 +6,10 @@ pub enum VoltageCurve {
 
     HeadsetControlG633,
 
+    HeadsetControlG533,
+
+    HeadsetControlG535,
+
     ProXWirelessGhub,
 }
 
@@ -34,6 +38,24 @@ const HEADSETCONTROL_G633: &[(u16, u8)] = &[
     (3500, 10),
     (3300, 5),
     (3150, 0),
+];
+
+const HEADSETCONTROL_G533: &[(u16, u8)] = &[
+    (4200, 100),
+    (3850, 50),
+    (3790, 30),
+    (3750, 20),
+    (3680, 5),
+    (3330, 0),
+];
+
+const HEADSETCONTROL_G535: &[(u16, u8)] = &[
+    (4175, 100),
+    (3817, 50),
+    (3766, 30),
+    (3730, 20),
+    (3664, 5),
+    (3310, 0),
 ];
 
 const PRO_X_WIRELESS_GHUB: &[(u16, u8)] = &[
@@ -452,6 +474,8 @@ impl VoltageCurve {
         match self {
             Self::SolaarLiIon => SOLAAR_LIION,
             Self::HeadsetControlG633 => HEADSETCONTROL_G633,
+            Self::HeadsetControlG533 => HEADSETCONTROL_G533,
+            Self::HeadsetControlG535 => HEADSETCONTROL_G535,
             Self::ProXWirelessGhub => PRO_X_WIRELESS_GHUB,
         }
     }
@@ -459,7 +483,10 @@ impl VoltageCurve {
     fn charging(self) -> Option<&'static ChargingCurve> {
         match self {
             Self::ProXWirelessGhub => Some(&PRO_X_WIRELESS_GHUB_CHARGING),
-            Self::SolaarLiIon | Self::HeadsetControlG633 => None,
+            Self::SolaarLiIon
+            | Self::HeadsetControlG633
+            | Self::HeadsetControlG533
+            | Self::HeadsetControlG535 => None,
         }
     }
 }
@@ -485,6 +512,8 @@ pub fn curve_by_name(name: &str) -> Option<VoltageCurve> {
     match name {
         "pro-x-wireless-ghub" => Some(VoltageCurve::ProXWirelessGhub),
         "headsetcontrol-g633" => Some(VoltageCurve::HeadsetControlG633),
+        "headsetcontrol-g533" => Some(VoltageCurve::HeadsetControlG533),
+        "headsetcontrol-g535" => Some(VoltageCurve::HeadsetControlG535),
         _ => None,
     }
 }
@@ -853,7 +882,12 @@ mod tests {
 
     #[test]
     fn curves_without_charging_table_keep_discharge_curve_while_charging() {
-        for curve in [VoltageCurve::HeadsetControlG633, VoltageCurve::SolaarLiIon] {
+        for curve in [
+            VoltageCurve::HeadsetControlG633,
+            VoltageCurve::HeadsetControlG533,
+            VoltageCurve::HeadsetControlG535,
+            VoltageCurve::SolaarLiIon,
+        ] {
             for charge in [Charge::Charging, Charge::Full] {
                 assert_eq!(
                     track(curve, &[(4000, charge)]),
@@ -874,6 +908,22 @@ mod tests {
             curve_by_name("headsetcontrol-g633"),
             Some(VoltageCurve::HeadsetControlG633)
         );
+        assert_eq!(
+            curve_by_name("headsetcontrol-g533"),
+            Some(VoltageCurve::HeadsetControlG533)
+        );
+        assert_eq!(
+            curve_by_name("headsetcontrol-g535"),
+            Some(VoltageCurve::HeadsetControlG535)
+        );
         assert_eq!(curve_by_name("nonexistent"), None);
+        check(
+            VoltageCurve::HeadsetControlG533,
+            &[(4200, 100), (3850, 50), (3330, 0)],
+        );
+        check(
+            VoltageCurve::HeadsetControlG535,
+            &[(4175, 100), (3817, 50), (3310, 0)],
+        );
     }
 }

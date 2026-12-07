@@ -41,3 +41,53 @@ kind = "mouse"
 engine = "hidpp"
 status = "source-verified"
 source = "G HUB core/data/devices/devices_0001.json (pro_x_wireless_mouse: displayName PRO X SUPERLIGHT, interfaces 046d_4093 and 046d_c094); the same mouse on its USB cable, untested on hardware"
+
+[[device]]
+name = "G933 Artemis Spectrum"
+vid = 0x046D
+pids = [0x0A5B]
+kind = "headset"
+engine = "hidpp"
+status = "source-verified"
+source = "HeadsetControl lib/devices/logitech_g633_g933_935.hpp:34,58,64-67 and protocols/logitech_calibrations.hpp:69-72 (0x0A5B wireless HID++ 2.0 on 0xFF43:0x0202)"
+quirks = { voltage_curve = "headsetcontrol-g633" }
+
+[[device]]
+name = "G935 Wireless Gaming Headset"
+vid = 0x046D
+pids = [0x0A87]
+kind = "headset"
+engine = "hidpp"
+status = "source-verified"
+source = "HeadsetControl lib/devices/logitech_g633_g933_935.hpp:35,58,64-67 and protocols/logitech_calibrations.hpp:69-73 (0x0A87 wireless HID++ 2.0 on 0xFF43:0x0202)"
+quirks = { voltage_curve = "headsetcontrol-g633" }
+
+[[device]]
+name = "G533 Wireless Gaming Headset"
+vid = 0x046D
+pids = [0x0A66]
+kind = "headset"
+engine = "hidpp"
+status = "source-verified"
+source = "HeadsetControl lib/devices/logitech_g533.hpp:30,47-51,58-62 and protocols/logitech_calibrations.hpp:54-56 (0x0A66 wireless HID++ 2.0 on 0xFF43:0x0202)"
+quirks = { voltage_curve = "headsetcontrol-g533" }
+
+[[device]]
+name = "G535 LIGHTSPEED Wireless Gaming Headset"
+vid = 0x046D
+pids = [0x0AC4]
+kind = "headset"
+engine = "hidpp"
+status = "source-verified"
+source = "HeadsetControl lib/devices/logitech_g535.hpp:27,54 and protocols/logitech_calibrations.hpp:61-63 (0x0AC4 wireless HID++ 2.0)"
+quirks = { voltage_curve = "headsetcontrol-g535" }
+
+[[device]]
+name = "G733 LIGHTSPEED Wireless Gaming Headset"
+vid = 0x046D
+pids = [0x0AB5, 0x0AFE, 0x0B1F]
+kind = "headset"
+engine = "hidpp"
+status = "source-verified"
+source = "HeadsetControl lib/devices/logitech_g633_g933_935.hpp:36-38,58,64-67 and protocols/logitech_calibrations.hpp:69-75 (0x0AB5, 0x0AFE, 0x0B1F G733 wireless HID++ 2.0 on 0xFF43:0x0202)"
+quirks = { voltage_curve = "headsetcontrol-g633" }
