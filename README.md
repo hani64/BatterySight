@@ -41,7 +41,7 @@
 | Any brand | Bluetooth devices that Windows shows a battery level for | Tested |
 | Microsoft | Xbox controllers on a USB cable | Tested |
 | Microsoft | Xbox controllers on the Xbox Wireless Adapter | Untested |
-| SteelSeries | Arctis Nova 7, Nova 5, Nova 3P/3X, Arctis 7+, GameBuds, Nova Pro Wireless, Nova Pro Omni, Nova Elite | Untested |
+| SteelSeries | Arctis Nova 7, Nova 5, Nova 3P/3X, Arctis 7+, GameBuds, Nova Pro Wireless, Nova Pro Omni, Nova Elite, Aerox 3/5/9, Prime / Prime Mini Wireless | Untested |
 | HyperX | Cloud III, Cloud III S, Cloud II Core, Cloud Alpha, Cloud Alpha 2 (Wireless), Pulsefire Haste 2 Wireless | Untested |
 | Pulsar | Mice on Fusion2 1K/8K and Feinmann 8K dongles, plus X2 V2/X2H/X2A/Xlite V3/X2 CrazyLight | Untested |
 | Rapoo | VT7, VT2 Pro Max, VT9 Pro V2, VT1 SE, VT7 SE, VT9 Pro, VT3 Pro, VT3 Pro Max, VT3 Air / VT0 Air MAX, VT3S Air Max, VT3/VT3S Pro V2, VT3 Max V2, VT3 Max Master V2, VT7/VT7S Pro V2, VT9 Air Max V2, VT0, VT0 Max | Untested |
@@ -87,6 +87,7 @@
 | Sony PULSE 3D Wireless Headset | Dongle, 054C: 0D5E | Never asked: listens to unsolicited 8-byte `0xB0` status reports on `FF01:0020` (percentage in steps of 10, charging hides level until off charger) |
 | Sony INZONE H5, INZONE H9 II | Dongle, 054C: 0EBF, 0FA8 | Vendor HCI battery notifications on `FF04`; asked once when found, on resume, "Refresh now", and on 2.4 GHz link-up |
 | VGN / ATK / VXE Evision keyboards (S87, Z87, V75X, V98Pro, S99, N75 Pro, VXE75) | Receiver/cable, 373B: 1028/1029, 1012/1013; 320F: 5088/5055 (`evision.toml`) | Asked on `FF1C:0092` report `04` cmd `1A` when found, on resume, and on "Refresh now" (never during use; `0xFF` reports asleep) |
+| SteelSeries Aerox 3 / 3 Gen 2 / 5 / 9 Wireless, Prime / Prime Mini Wireless | Receiver/cable, 1038: 1838/183A, 1878/187A, 1890/1892, 1852/1854, 185C/185E, 1860/1862, 1858/185A, 1874, 1840/1842, 1848 (`steelseries_mice.toml`) | Single `00 D2` (receiver) or `00 92` (cable) read on `FFC0:0001` interface 3 when found, on resume, and on "Refresh now" (never during use; Aerox 3 also listens on `FFC1:0001` interface 4 for `BC` wake/sleep and `12` battery pushes, never waking asleep Aerox 3 mice on resume or "Refresh now", min 5 min gap) |
 
 </details>
 
