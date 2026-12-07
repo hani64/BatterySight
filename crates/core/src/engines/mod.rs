@@ -708,7 +708,7 @@ source = "Linux hid-logitech-hidpp"
     }
 
     #[test]
-    fn hyperx_universal_allowlists_only_the_unrouted_50_02_output() {
+    fn hyperx_universal_allowlists_only_the_unrouted_50_02_and_52_01_outputs() {
         use crate::engine::write_allowed;
         use crate::hid::ReportKind;
         use crate::scheduler::GrantId;
@@ -733,17 +733,103 @@ source = "Linux hid-logitech-hidpp"
                 bytes[1] = subreport;
                 assert_eq!(
                     allowed(role, ReportKind::Output, &bytes),
-                    (command, subreport) == (0x50, 2),
+                    matches!((command, subreport), (0x50, 2) | (0x52, 1)),
                 );
             }
         }
-        bytes[..2].copy_from_slice(&[0x50, 2]);
-        assert!(!allowed(role, ReportKind::GetFeature, &bytes));
-        assert!(!allowed(role, ReportKind::SetFeature, &bytes));
-        assert!(!allowed(CollectionRole(2), ReportKind::Output, &bytes));
-        assert!(!allowed(role, ReportKind::Output, &bytes[..63]));
-        bytes[63] = 1;
-        assert!(!allowed(role, ReportKind::Output, &bytes));
+        for prefix in [[0x50, 2], [0x52, 1]] {
+            bytes = [0; 64];
+            bytes[..2].copy_from_slice(&prefix);
+            assert!(!allowed(role, ReportKind::GetFeature, &bytes));
+            assert!(!allowed(role, ReportKind::SetFeature, &bytes));
+            assert!(!allowed(CollectionRole(2), ReportKind::Output, &bytes));
+            assert!(!allowed(role, ReportKind::Output, &bytes[..63]));
+            bytes[63] = 1;
+            assert!(!allowed(role, ReportKind::Output, &bytes));
+        }
+
+        let mut haste_group = self::group(0x03F0, 0xFF00, 1, 64);
+        haste_group.collections[0].pid = 0x0F98;
+        haste_group.collections[0].interface = Some(2);
+        let haste_id = haste_group.collections[0].id;
+        let haste_sel = select(&haste_group, &catalog).expect("documented haste collection");
+        let haste_engine = haste_sel.engine(&haste_group, &catalog).unwrap();
+        let haste_role = haste_sel.send_role(haste_id).unwrap();
+        let mut haste_bytes = [0; 64];
+        haste_bytes[..2].copy_from_slice(&[0x50, 2]);
+        assert!(
+            write_allowed(
+                &*haste_engine,
+                haste_role,
+                ReportKind::Output,
+                &haste_bytes,
+                GrantId(1)
+            )
+            .is_some()
+        );
+        haste_bytes[..2].copy_from_slice(&[0x52, 1]);
+        assert!(
+            write_allowed(
+                &*haste_engine,
+                haste_role,
+                ReportKind::Output,
+                &haste_bytes,
+                GrantId(1)
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn hyperx_ngenuity3_allowlists_only_get_reads_and_never_set_writes() {
+        use crate::engine::write_allowed;
+        use crate::hid::ReportKind;
+        use crate::scheduler::GrantId;
+
+        let catalog = Catalog::builtin();
+        for pid in [0x06BE, 0x02CC] {
+            let mut g = group(0x03F0, 0x01C0, 1, 64);
+            g.collections[0].pid = pid;
+            let id = g.collections[0].id;
+            let selection = select(&g, &catalog).expect("documented collection");
+            let engine = selection.engine(&g, &catalog).unwrap();
+            let role = selection.send_role(id).unwrap();
+            let allowed = |role, kind, bytes: &[u8]| {
+                write_allowed(&*engine, role, kind, bytes, GrantId(1)).is_some()
+            };
+
+            let mut bytes = [0; 64];
+            bytes[..5].copy_from_slice(&[0x0C, 0x02, 0x03, 0x01, 0x00]);
+            for opcode in u8::MIN..=u8::MAX {
+                bytes[5] = opcode;
+                assert_eq!(
+                    allowed(role, ReportKind::Output, &bytes),
+                    matches!(opcode, 0x02 | 0x06 | 0x48),
+                    "{pid:04X}/GET/{opcode:02X}"
+                );
+            }
+            bytes[3] = 0x00;
+            for opcode in u8::MIN..=u8::MAX {
+                bytes[5] = opcode;
+                assert!(
+                    !allowed(role, ReportKind::Output, &bytes),
+                    "{pid:04X}/SET/{opcode:02X}"
+                );
+            }
+            for opcode in [0x02, 0x06, 0x48] {
+                bytes = [0; 64];
+                bytes[..6].copy_from_slice(&[0x0C, 0x02, 0x03, 0x01, 0x00, opcode]);
+                assert!(!allowed(role, ReportKind::GetFeature, &bytes));
+                assert!(!allowed(role, ReportKind::SetFeature, &bytes));
+                assert!(!allowed(CollectionRole(2), ReportKind::Output, &bytes));
+                assert!(!allowed(role, ReportKind::Output, &bytes[..63]));
+                bytes[4] = 1;
+                assert!(!allowed(role, ReportKind::Output, &bytes));
+                bytes[4] = 0;
+                bytes[6] = 1;
+                assert!(!allowed(role, ReportKind::Output, &bytes));
+            }
+        }
     }
 
     #[test]

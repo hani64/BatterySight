@@ -33,16 +33,19 @@
 
 ## HyperX
 
-`crates/core/src/engines/hyperx.rs` supports `HyperxReport::Hx66` (Cloud III / Cloud II Core), `HyperxReport::Alpha21bb` (`21 BB`, Cloud Alpha), and `HyperxReport::Universal` (`50`/`52`/`FB 0A`, e.g., Cloud Alpha 2 and Pulsefire Haste 2 Wireless).
+`crates/core/src/engines/hyperx.rs` supports `HyperxReport::Hx66` (Cloud III / Cloud II Core), `HyperxReport::Alpha21bb` (`21 BB`, Cloud Alpha), `HyperxReport::Ngenuity3` (`0C 02 03` GET / `0D 02 03` push, Cloud III S Wireless), `HyperxReport::Universal` (`50 02` / `FB 0A`, link-up only, e.g., Pulsefire Haste 2 Wireless), and `HyperxReport::UniversalLinkProbe` (`52 01` dongle link probe + `50 02` / `FB 0A`, e.g., Cloud Alpha 2 Wireless).
 
 - Replies and pushes use distinct selectors even on a shared open handle; only documented payload offsets are read (ignoring opaque trailing bytes such as Cloud Alpha's `0B` tail and mute state, which has no battery-model equivalent).
 - Off bursts include a zero-voltage battery push that is handled as off/asleep rather than a 0% sample.
 - Same-selector traffic from another open handle (e.g., NGENUITY) can satisfy an in-flight step at most once and never opens, extends, or restarts a grant.
+- **NGENUITY-3 (`0C 02 03` / `0D 02 03`)**:
+  - Strictly enforces byte `[3] == 0x01` (GET) and `[4] == 0x00` in both `BytePattern::Exact` write rules and `0x0C` reply decoding so settings SET commands/echoes (`0x00`) are never admitted; `0xFF` values on link (`0x02`), battery (`0x06`), and charge (`0x48`) replies clear the pending query and mark the headset offline (never 0%), while unknown state values are ignored.
+  - Spontaneous `0D 02 03 00` input notifications update battery (`0x01`), charge (`0x0A`), and link (`0x0C`, `0` offline / `1` online) passively without periodic polling.
 - **Universal receivers**:
   - Only dedicated target `0` is admitted (routing bits are never masked).
   - `FF` ACKs/NACKs never advance battery state.
-  - `53 01 00` on a shared handle can disprove a link (`Asleep`), never establish one.
-  - `FB 0A 01` link edges obtain scheduler authority on the input edge and spend it after the settle grace.
+  - For `HyperxReport::UniversalLinkProbe` (Cloud Alpha 2 `03F0:08BE`), `Arrival`, `Resume`, and `RefreshNow` send the dongle-local `52 01` link probe (`Wake::LinkProbe`, never waking a sleeping device) and issue one `50 02` battery read only when a matching `53 01 01` reply arrives inside the probe window (deferring the online transition until `51 02` arrives so a dropped or unsent `50 02` never suppresses a subsequent `FB 0A 01` wake, and keeping an active `Wake::LinkProbe` intact if `FB 0A 01` arrives mid-probe); unsolicited `53 01 01` from another handle is ignored, while `53 01 00` always disproves a link (`Offline`) and cancels any pending probe/wake. `HyperxReport::Universal` (Pulsefire Haste 2 `03F0:0F98`) never allowlists or sends `52 01` and remains strictly link-up-only (`FB 0A 01`).
+  - `FB 0A 01` link edges obtain scheduler authority on the input edge and spend it after the settle grace; `on_write_not_sent` clears the matching pending probe/reply or legacy query.
   - Push and query replies share the same frame shape with no transaction ID.
 
 ## Rapoo
