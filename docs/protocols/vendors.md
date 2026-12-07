@@ -91,6 +91,13 @@
 - Battery reply (`0x04`) decodes `[6]` (0–100%), `[7]` (0/1 external power -> `Discharging`/`Charging`/`Full`), and big-endian millivolts `[8..10]` when within `2500..=5000` mV. Receiver replies with `0%` and `connected == 0` are dropped as unreachable sentinels so cached readings are preserved.
 - Unsolicited `0x0A` power-change events (`[6] == 0x40`) emit `Action::Awake`, letting the scheduler trigger a read with a 60-second minimum gap (`MIN_QUERY_GAP_MS`); DPI (`0x01`) and profile (`0x04`) events are ignored.
 
+## Sony Wireless Headsets
+
+`crates/core/src/engines/sony.rs` implements `SonyHeadsetEngine` (`engine = "sony-headset"`) for Sony 2.4 GHz wireless headsets on vendor-defined HID collections:
+
+- **PULSE 3D (`sony = "pulse3d"`, `054C:0D5E`)**: Strictly passive (`receive` only on interface 3 `FF01:0020`, `allowed_writes() = &[]`). Parses 8-byte `0xB0` input reports: `[4] & 0x08` is connected/offline; `[3]` is `0..=100` (steps of 10) while discharging or `0x80` while charging (omitting level while charging so the last known level is preserved).
+- **INZONE H5 (`054C:0EBF`, interface 0 `FF04:0002`) and INZONE H9 II (`054C:0FA8`, interface 5 `FF04:0001`) (`sony = "inzone"`)**: Uses Sony's 64-byte report-`0x02` vendor HCI-over-HID framing. Strictly allowlists one exact 64-byte read-only `EID_BATTERY_INFO` (`0x04`) `ETYPE_GET` (`0x01`) frame with fixed `TID = 2` (avoiding `TID = 1` used by unsolicited `ETYPE_NTFY_ACTIVE` pushes; never sends `ETYPE_SET` or settings writes). Validates HCI header, Sony key ID (`0xC396`), destination (`ADDR_PC`), and trailing byte checksum before decoding battery (`0x04`, `0xFF` = offline) and 2.4 GHz link (`0x01`) events.
+
 ## System Path Parsing
 
 `crates/win/src/system/mod.rs` classifies HID device paths purely from Configuration Manager path strings without opening any device:
