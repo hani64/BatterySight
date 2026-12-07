@@ -12,7 +12,7 @@ Each `[[device]]` row declares:
   - `pids`: Direct USB product IDs (the device itself on cable, or a dedicated single-device dongle/base station).
   - `wpids`: Wireless product IDs reported by a receiver for a paired slot; a receiver's own USB PID never identifies paired devices.
 - `kind`: `mouse`, `keyboard`, `headset`, `speaker`, `controller`, or `other`.
-- `engine`: Protocol engine (`hidpp`, `steelseries`, `hyperx`, `rapoo`, `sonix`, `corsair-void`, `compx17`, `sony-headset`, `evision1a`).
+- `engine`: Protocol engine (`hidpp`, `steelseries`, `steelseries-mouse`, `hyperx`, `rapoo`, `sonix`, `corsair-void`, `compx17`, `sony-headset`, `evision1a`).
 - `status`: `hardware-tested`, `source-verified`, or `community-tested`. `generic` is rejected in catalog files (`parse_status`) because it is runtime-only for uncataloged family matches.
 - `source`: Mandatory non-empty verification evidence (`CatalogError::EmptySource`).
 - `receive` / `send`: Optional `CollectionSelector` tables (`usage_page`, `usage`, `interface`, `input_len`, `output_len`, `feature_len`, `product`). All specified fields must match the same HID top-level collection. `product` is an ASCII case-insensitive substring of the OS-cached PnP product name (never a HID string request).
@@ -24,6 +24,7 @@ Each `[[device]]` row declares:
   - `compx17`: `Compx17Config` optional `wired_pids` list distinguishing USB cable PIDs (`Via::Usb`) from wireless receiver PIDs (`Via::Receiver`).
   - `sony`: `SonyHeadsetReport` protocol variant (`pulse3d` passive `0xB0`, `inzone` report-`0x02` vendor HCI).
   - `evision`: `EvisionConfig` with `form` (`vgn` `04 00 00 1A 06`, `atk` `04 01 00 1A 00`) and `wired_pids` for USB-cable transport detection.
+  - `steelseries_mouse`: `SteelseriesMouseReport` transport and encoding (`steps-receiver`, `steps-cable`, `gen2-receiver`, `gen2-cable`).
 
 `[[family]]` entries grant engine coverage for all devices of a vendor (`vid`) without a specific `[[device]]` entry (currently Logitech HID++ only). Unit tests (`builtin_catalog_parses_and_resolves_owner_devices`, `builtin_catalog_invariants_hold`) validate that every `quirks.voltage_curve` resolves via `curves::curve_by_name`, every engine entry supplies its required config and `send`/`receive` selectors (without unrelated engine configs or Generic Desktop mouse/keyboard selectors), and every `community-tested` entry links to a report URL.
 
@@ -80,3 +81,7 @@ Each `[[device]]` row declares:
 ### Evision (`crates/core/catalog/evision.toml`)
 
 - Evision/Weisheng `1A` wireless keyboards (`engine = "evision1a"`) on `FF1C:0092` (64-byte report `0x04`): VGN S87 (`373B:1028/1029`), ATK Z87 (`373B:1012/1013`), and product-gated `320F:5088/5055` models (ATK V75X, VGN V98Pro, S99, N75 Pro, VXE75).
+
+### SteelSeries Mice (`crates/core/catalog/steelseries_mice.toml`)
+
+- SteelSeries wireless mice (`0x1038`, `engine = "steelseries-mouse"`) on interface 3 `FFC0:0001` (with optional passive interface 4 `FFC1:0001` event collection on Aerox 3 Wireless): Aerox 3/5/9 Wireless and editions, Aerox 3 Wireless Gen 2, Prime Wireless, and Prime Mini Wireless (separate receiver `00 D2` and cable `00 92` PID entries).
