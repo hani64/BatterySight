@@ -85,3 +85,135 @@ status = "source-verified"
 source = "PyFlat/Device-Battery-Info RapooProtocol.cs: BB B0 on 7-byte FF00:0002 for receiver and cable; state 02 / 7F is unavailable level"
 receive = { usage_page = 0xFF00, usage = 0x0002, input_len = 7 }
 rapoo = { report = "legacy-with-unknown-level", wired_pid = 0x4415 }
+
+[[device]]
+name = "Rapoo VT3 Pro Max"
+vid = 0x24AE
+pids = [0x1244]
+kind = "mouse"
+engine = "rapoo"
+status = "source-verified"
+source = "rapoo_battery README.md:10,22-38 (c70e3ae): hardware capture of VT3 Pro Max 24AE:1244 sending 7-byte BB B0 on FF00:0002 every ~3 s"
+receive = { usage_page = 0xFF00, usage = 0x0002, input_len = 7 }
+rapoo = { report = "legacy" }
+
+[[device]]
+name = "Rapoo VT3 Air / VT0 Air MAX"
+vid = 0x24AE
+pids = [0x14A1, 0x46A1]
+kind = "mouse"
+engine = "rapoo"
+status = "source-verified"
+source = "rapoo-software-linux docs/DEVICES.md:13 and docs/PROTOCOL.md:309-333 (e7fce5c): nRF54L primary target hardware sending passive report 07 on FF00:0002"
+receive = { usage_page = 0xFF00, usage = 0x0002 }
+rapoo = { report = "nordic", wired_pid = 0x46A1 }
+
+[[device]]
+name = "Rapoo VT3S Air Max"
+vid = 0x24AE
+pids = [0x14A2, 0x46A2]
+kind = "mouse"
+engine = "rapoo"
+status = "source-verified"
+source = "rapoo-software-linux docs/DEVICES.md:14 and docs/PROTOCOL.md:309-333 (e7fce5c): nRF54L passive report 07 on FF00:0002 for dongle and cable"
+receive = { usage_page = 0xFF00, usage = 0x0002 }
+rapoo = { report = "nordic", wired_pid = 0x46A2 }
+
+[[device]]
+name = "Rapoo VT3 Pro V2"
+vid = 0x24AE
+pids = [0x14A5, 0x46A5]
+kind = "mouse"
+engine = "rapoo"
+status = "source-verified"
+source = "rapoo-software-linux docs/DEVICES.md:15 and docs/PROTOCOL.md:309-333 (e7fce5c): nRF54L passive report 07 on FF00:0002 for dongle and cable"
+receive = { usage_page = 0xFF00, usage = 0x0002 }
+rapoo = { report = "nordic", wired_pid = 0x46A5 }
+
+[[device]]
+name = "Rapoo VT3S Pro V2"
+vid = 0x24AE
+pids = [0x14A6, 0x46A6]
+kind = "mouse"
+engine = "rapoo"
+status = "source-verified"
+source = "rapoo-software-linux docs/DEVICES.md:16 and docs/PROTOCOL.md:309-333 (e7fce5c): nRF54L passive report 07 on FF00:0002 for dongle and cable"
+receive = { usage_page = 0xFF00, usage = 0x0002 }
+rapoo = { report = "nordic", wired_pid = 0x46A6 }
+
+[[device]]
+name = "Rapoo VT3 Max V2"
+vid = 0x24AE
+pids = [0x1B06, 0x4B06]
+kind = "mouse"
+engine = "rapoo"
+status = "source-verified"
+source = "rapoo-software-linux docs/DEVICES.md:18 and docs/PROTOCOL.md:309-333 (e7fce5c): nRF54L passive report 07 on FF00:0002 for dongle and cable"
+receive = { usage_page = 0xFF00, usage = 0x0002 }
+rapoo = { report = "nordic", wired_pid = 0x4B06 }
+
+[[device]]
+name = "Rapoo VT3 Max Master V2"
+vid = 0x24AE
+pids = [0x146D, 0x466D]
+kind = "mouse"
+engine = "rapoo"
+status = "source-verified"
+source = "rapoo-software-linux docs/DEVICES.md:19 and docs/PROTOCOL.md:309-333 (e7fce5c): nRF54L passive report 07 on FF00:0002 for dongle and cable"
+receive = { usage_page = 0xFF00, usage = 0x0002 }
+rapoo = { report = "nordic", wired_pid = 0x466D }
+
+[[device]]
+name = "Rapoo VT7 Pro V2"
+vid = 0x24AE
+pids = [0x14A7, 0x46A7]
+kind = "mouse"
+engine = "rapoo"
+status = "source-verified"
+source = "rapoo-software-linux docs/DEVICES.md:20 and docs/PROTOCOL.md:309-333 (e7fce5c): nRF54L passive report 07 on FF00:0002 for dongle and cable"
+receive = { usage_page = 0xFF00, usage = 0x0002 }
+rapoo = { report = "nordic", wired_pid = 0x46A7 }
+
+[[device]]
+name = "Rapoo VT7S Pro V2"
+vid = 0x24AE
+pids = [0x14A8, 0x46A8]
+kind = "mouse"
+engine = "rapoo"
+status = "source-verified"
+source = "rapoo-software-linux docs/DEVICES.md:21 and docs/PROTOCOL.md:309-333 (e7fce5c): nRF54L passive report 07 on FF00:0002 for dongle and cable"
+receive = { usage_page = 0xFF00, usage = 0x0002 }
+rapoo = { report = "nordic", wired_pid = 0x46A8 }
+
+[[device]]
+name = "Rapoo VT9 Air Max V2"
+vid = 0x24AE
+pids = [0x1B10, 0x4B10]
+kind = "mouse"
+engine = "rapoo"
+status = "source-verified"
+source = "rapoo-software-linux docs/DEVICES.md:23 and docs/PROTOCOL.md:309-333 (e7fce5c): nRF54L passive report 07 on FF00:0002 for dongle and cable"
+receive = { usage_page = 0xFF00, usage = 0x0002 }
+rapoo = { report = "nordic", wired_pid = 0x4B10 }
+
+[[device]]
+name = "Rapoo VT0"
+vid = 0x24AE
+pids = [0x1410, 0x4610]
+kind = "mouse"
+engine = "rapoo"
+status = "source-verified"
+source = "rapoo-software-linux docs/DEVICES.md:24 and docs/PROTOCOL.md:309-333 (e7fce5c): nRF54L passive report 07 on FF00:0002 for dongle and cable"
+receive = { usage_page = 0xFF00, usage = 0x0002 }
+rapoo = { report = "nordic", wired_pid = 0x4610 }
+
+[[device]]
+name = "Rapoo VT0 Max"
+vid = 0x24AE
+pids = [0x1420, 0x4620]
+kind = "mouse"
+engine = "rapoo"
+status = "source-verified"
+source = "rapoo-software-linux docs/DEVICES.md:25 and docs/PROTOCOL.md:309-333 (e7fce5c): nRF54L passive report 07 on FF00:0002 for dongle and cable"
+receive = { usage_page = 0xFF00, usage = 0x0002 }
+rapoo = { report = "nordic", wired_pid = 0x4620 }

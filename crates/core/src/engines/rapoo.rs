@@ -126,14 +126,36 @@ impl RapooEngine {
         }
         let percent = match self.config.report {
             RapooReport::Nordic | RapooReport::Ch584 => {
-                let report_id = match self.config.report {
-                    RapooReport::Nordic => 0x07,
-                    _ => 0x08,
-                };
-                let &[id, link, _, _, _, _, _, 1 | 2, percent, ..] = bytes else {
+                let &[
+                    id,
+                    link,
+                    _,
+                    dpi_x_lo,
+                    dpi_x_hi,
+                    dpi_y_lo,
+                    dpi_y_hi,
+                    state,
+                    percent,
+                    ..,
+                ] = bytes
+                else {
                     return None;
                 };
-                if id != report_id || matches!(link, 0xB0..=0xB3) || !matches!(link & 0x0F, 0 | 2) {
+                let (report_id, valid_state, has_dpi) = match self.config.report {
+                    RapooReport::Nordic => (
+                        0x07,
+                        matches!(state, 1 | 2) || (state == 0 && percent > 0),
+                        (dpi_x_lo | dpi_x_hi | dpi_y_lo | dpi_y_hi) != 0,
+                    ),
+                    _ => (0x08, matches!(state, 1 | 2), true),
+                };
+                if !valid_state
+                    || !has_dpi
+                    || id != report_id
+                    || link == 0
+                    || matches!(link, 0xB0..=0xB3)
+                    || !matches!(link & 0x0F, 0 | 2)
+                {
                     return None;
                 }
                 if let Some(&[lo, hi, ..]) = bytes.get(13..) {
