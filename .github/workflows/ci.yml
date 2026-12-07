@@ -43,11 +43,11 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Dependencies (bans, sources)
+      - name: Dependencies (bans, licenses, sources)
         if: ${{ !cancelled() }}
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
-          command: check bans sources
+          command: check bans licenses sources
       - name: Docs and no-comments policy
         if: ${{ !cancelled() }}
         run: |

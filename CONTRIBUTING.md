@@ -107,7 +107,7 @@ A change to an engine's behaviour needs a replay test. HID++ transcripts live in
 - One change per PR. PRs are squash-merged into a linear history, so the PR title becomes the commit subject.
 - PR titles read `area: lowercase summary`, where the area is what the change is about, not every directory it touches: `core`, `win`, `app`, `cli`, `catalog`, `ci`, `docs`, or an engine (`hidpp`, `steelseries`, `hyperx`, …). For example `steelseries: keep Nova link and battery observations separate`. A change that rests equally on two areas names both (`core, win: audio-gated reads for headsets`); one that needs three is usually two PRs.
 - Tests for anything that can regress; README changes for anything a user sees, in the same PR.
-- Dependencies come from crates.io only; cargo-deny checks their sources ([`deny.toml`](deny.toml)).
+- Dependencies come from crates.io only; cargo-deny checks their licenses and sources ([`deny.toml`](deny.toml)).
 - AI-assisted changes follow the same rules: you must understand every line you submit and answer for it. Do not add AI co-author trailers (`Co-authored-by: Claude …`, `… Copilot …`); CI rejects them.
 - No personal data in the tree: no user names or local paths. CI rejects personal paths.
 
@@ -122,7 +122,7 @@ cargo test --workspace --locked
 python .github/scripts/check_docs_policy.py
 ```
 
-With [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) installed, `cargo deny check bans sources advisories` runs the dependency checks too. Install the docs-policy script's Markdown parser with `pip install --require-hashes --only-binary=:all: --no-deps -r .github/scripts/requirements.txt`. The toolchain is pinned in `rust-toolchain.toml`.
+With [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) installed, `cargo deny check bans licenses sources advisories` runs the dependency checks too. Install the docs-policy script's Markdown parser with `pip install --require-hashes --only-binary=:all: --no-deps -r .github/scripts/requirements.txt`. The toolchain is pinned in `rust-toolchain.toml`.
 
 ## Building
 

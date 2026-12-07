@@ -186,6 +186,8 @@ SteelSeries: events on Windows without SteelSeries GG, and the Nova Pro station'
 
 - `--tray-only`: tray icons instead of the widget.
 - `--list`: prints the devices found (name, connection, level, charging, key, status, `asleep`) and exits, once readings settle for 5 s (10 s at most; 8 s at least with a SteelSeries base station). The key can be a device id.
+- `--version` / `-V`: prints the version and exits (writes nothing to the trace log).
+- `--help` / `-h`: prints command-line usage and exits (writes nothing to the trace log).
 - If the widget stops responding, BatterySight restarts itself with tray icons (after about 1.5 s, or 5 s if Explorer is busy) so it can't freeze the taskbar. It retries the widget after 15 s, 1 min and 5 min, and when Explorer restarts or displays or settings change.
 - BatterySight always writes a local troubleshooting log. At about 1 MB, `sends.log` rotates to `sends.old.log`, replacing the previous archive. `--list` writes to the log; the read-only `--dump` and `--capture` tools do not. The log records reports sent and received, refused or failed requests, audio activity, devices held back after rapid replugging or failing to open, discovery retries, tray-icon fallbacks, autostart and text-rendering problems, and settings or history file errors.
 
