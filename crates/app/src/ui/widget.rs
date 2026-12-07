@@ -826,7 +826,13 @@ fn position(
         restore_task_buttons(w);
     }
 
-    let covered = unsafe { GetWindow(w.hwnd, GW_HWNDPREV) }.is_ok();
+    let target = RECT {
+        left: screen_left,
+        top: bar_rect.top,
+        right: screen_left.saturating_add(p.size.cx),
+        bottom: bar_rect.top.saturating_add(p.size.cy),
+    };
+    let covered = is_covered(w.hwnd, target);
     if w.pos == Some((left, p.size.cx)) && shown && !covered {
         return;
     }
@@ -843,6 +849,54 @@ fn position(
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         )
     };
+}
+
+const MAX_Z_WALK: usize = 64;
+
+fn is_covered(hwnd: HWND, target: RECT) -> bool {
+    walk_z_covered(
+        hwnd,
+        MAX_Z_WALK,
+        |cur| unsafe { GetWindow(cur, GW_HWNDPREV) }.ok(),
+        |sib| style_visible(sib) && rects_intersect(window_rect(sib), target),
+    )
+}
+
+fn walk_z_covered<T: Copy + PartialEq>(
+    start: T,
+    max_steps: usize,
+    mut prev_of: impl FnMut(T) -> Option<T>,
+    mut covers: impl FnMut(T) -> bool,
+) -> bool {
+    let mut prev = prev_of(start);
+    for _ in 0..max_steps {
+        let Some(sib) = prev else {
+            return false;
+        };
+        if sib == start {
+            break;
+        }
+        if covers(sib) {
+            return true;
+        }
+        let next = prev_of(sib);
+        if next == Some(sib) {
+            return true;
+        }
+        prev = next;
+    }
+    prev.is_some_and(|sib| sib != start)
+}
+
+fn rects_intersect(a: RECT, b: RECT) -> bool {
+    a.left < a.right
+        && a.top < a.bottom
+        && b.left < b.right
+        && b.top < b.bottom
+        && a.left < b.right
+        && b.left < a.right
+        && a.top < b.bottom
+        && b.top < a.bottom
 }
 
 fn style_visible(hwnd: HWND) -> bool {
@@ -1934,5 +1988,138 @@ mod tests {
             select(&bars, &display2, device, |bar| can_place(bar, 400)),
             [(2, false)]
         );
+    }
+
+    #[test]
+    fn rects_intersect_only_for_non_empty_overlapping_rects() {
+        let target = RECT {
+            left: 100,
+            top: 1000,
+            right: 220,
+            bottom: 1048,
+        };
+        assert!(rects_intersect(
+            RECT {
+                left: 150,
+                top: 1010,
+                right: 300,
+                bottom: 1040,
+            },
+            target
+        ));
+        assert!(!rects_intersect(
+            RECT {
+                left: 0,
+                top: 1000,
+                right: 100,
+                bottom: 1048,
+            },
+            target
+        ));
+        assert!(!rects_intersect(
+            RECT {
+                left: 220,
+                top: 1000,
+                right: 340,
+                bottom: 1048,
+            },
+            target
+        ));
+        assert!(!rects_intersect(
+            RECT {
+                left: 150,
+                top: 1010,
+                right: 150,
+                bottom: 1040,
+            },
+            target
+        ));
+    }
+
+    #[test]
+    fn walk_z_covered_terminates_on_none_self_cycle_and_cap() {
+        assert!(!walk_z_covered(
+            0usize,
+            MAX_Z_WALK,
+            |cur| match cur {
+                0 => Some(1),
+                1 => Some(2),
+                _ => None,
+            },
+            |_| false,
+        ));
+
+        assert!(walk_z_covered(
+            0usize,
+            MAX_Z_WALK,
+            |cur| match cur {
+                0 => Some(1),
+                1 => Some(2),
+                _ => None,
+            },
+            |sib| sib == 2,
+        ));
+
+        let mut visited = Vec::new();
+        assert!(!walk_z_covered(
+            0usize,
+            MAX_Z_WALK,
+            |cur| match cur {
+                0 => Some(1),
+                1 => Some(0),
+                _ => unreachable!(),
+            },
+            |sib| {
+                visited.push(sib);
+                false
+            },
+        ));
+        assert_eq!(visited, vec![1]);
+
+        let mut self_loop_steps = 0;
+        assert!(walk_z_covered(
+            0usize,
+            MAX_Z_WALK,
+            |cur| {
+                self_loop_steps += 1;
+                match cur {
+                    0 => Some(1),
+                    1 => Some(1),
+                    _ => None,
+                }
+            },
+            |_| false,
+        ));
+        assert_eq!(self_loop_steps, 2);
+
+        let mut cycle_steps = 0;
+        assert!(walk_z_covered(
+            0usize,
+            8,
+            |cur| {
+                cycle_steps += 1;
+                match cur {
+                    0 | 2 => Some(1),
+                    1 => Some(2),
+                    _ => None,
+                }
+            },
+            |_| false,
+        ));
+        assert_eq!(cycle_steps, 9);
+
+        assert!(!walk_z_covered(
+            0usize,
+            3,
+            |cur| (cur < 3).then_some(cur + 1),
+            |_| false,
+        ));
+
+        assert!(walk_z_covered(
+            0usize,
+            3,
+            |cur| (cur < 4).then_some(cur + 1),
+            |_| false,
+        ));
     }
 }

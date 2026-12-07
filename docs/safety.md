@@ -96,6 +96,7 @@ Every `unsafe` block, `unsafe fn`, and `unsafe impl` in BatterySight is audited 
 
 ### `crates/app/src/ui/chart.rs`
 
+- **`system_colors`**: Calls `GetSysColor(COLOR_WINDOW)` and `GetSysColor(COLOR_WINDOWTEXT)` with no pointers.
 - **`paint`**: Runs GDI calls on the caller's live DC. Calls `SaveDC` first and `RestoreDC` before deleting any created pens/brushes so no GDI object is deleted while selected.
 - **`unsafe fn fill`, `text`, `text_width`**: Precondition: `dc` is a live HDC. Brushes created in `fill` are never selected into the DC and are deleted before returning; wide strings and `SIZE` outlive `TextOutW` and `GetTextExtentPoint32W`.
 
@@ -159,7 +160,7 @@ Every `unsafe` block, `unsafe fn`, and `unsafe impl` in BatterySight is audited 
 
 ### `crates/app/src/ui/widget.rs`
 
-- **Window & layered painting (`create`, `destroy`, `paint`, `position`, `widget_proc`, `style_visible`, `arrange`, `hit`)**: `CreateWindowExW`, `UpdateLayeredWindow`, `SetWindowPos`, `ShowWindow`, `DestroyWindow`, `IsWindow`, `IsWindowVisible`, `GetWindow`, `GetDpiForWindow`, `ScreenToClient`, `TrackMouseEvent`, and `DefWindowProcW` act on our own widget windows and live stack structs.
+- **Window & layered painting (`create`, `destroy`, `paint`, `position`, `is_covered`, `widget_proc`, `style_visible`, `arrange`, `hit`)**: `CreateWindowExW`, `UpdateLayeredWindow`, `SetWindowPos`, `ShowWindow`, `DestroyWindow`, `IsWindow`, `IsWindowVisible`, `GetWindow`, `GetDpiForWindow`, `ScreenToClient`, `TrackMouseEvent`, and `DefWindowProcW` act on our own widget windows (and sibling taskbar windows walked read-only by `is_covered` up to `MAX_Z_WALK` steps with cycle termination) and live stack structs.
 - **WinEvent hooks (`hook_taskbars`, `unhook`, `on_win_event`)**: `GetWindowThreadProcessId`, `SetWinEventHook` (out-of-context, matching `WINEVENTPROC`), `UnhookWinEvent` (called on the installing thread), and `GetAncestor`/`GetClassNameW` use stack buffers outliving the calls.
 - **Taskbar & monitor inspection (`taskbars`, `monitor_device`, `monitor_info`, `monitors`, `primary_anchor_ready`, `child`, `visible_child`, `window_rect`, `client_rect`)**: `FindWindowW`, `FindWindowExW`, `MonitorFromWindow`, `GetMonitorInfoW`, `EnumDisplayMonitors` (passing a live `Vec` pointer for the synchronous enumeration), `GetWindowRect`, and `GetClientRect` read window-manager state with live stack structs.
 - **Win10 task button narrowing (`narrow_task_buttons`, `restore_task_buttons`, `narrower_thread`)**: `ScreenToClient`, `PostMessageW(WM_SIZE)` (asynchronous), and `SetWindowPos(..., SWP_ASYNCWINDOWPOS)` on the windowless narrower thread operate on taskbar child handles without waiting on Explorer.

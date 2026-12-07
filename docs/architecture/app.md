@@ -41,7 +41,7 @@
 
 - **Threading**: the UI thread never blocks on disk, registry, UIA, or Explorer-blocking layout. Device runtime callbacks post `WM_APP_CHANGED`; disk/registry writes go to `Store`; the history window runs on its own thread; UIA and Win10 task-button narrowing run on windowless worker threads; the watchdog runs on a windowless thread.
 - **Re-entrancy rule**: Explorer-facing calls (`CreateWindowExW`/`DestroyWindow` on taskbar children, `SetWindowPos`, `UpdateLayeredWindow`, `Shell_NotifyIconW`) can synchronously dispatch sent messages like `TaskbarCreated`. Therefore:
-  1. External window messages and WinEvent callbacks never borrow `UI` state directly—they only post `WM_APP_*` messages (coalesced via `LAYOUT_PENDING`, `HOVER_PENDING`, `TIPS_PENDING`). The sole exception is `WM_ENDSESSION` (when `wp.0 != 0`), which calls `exit()` directly to flush writes before Windows terminates the session; `exit()` checks `ui_busy()` and re-posts `WM_APP_EXIT` if `UI` is currently borrowed, otherwise takes `UI` out immediately and calls `Ui::exit`.
+  1. External window messages and WinEvent callbacks never borrow `UI` state directly—they only post `WM_APP_*` messages (coalesced via `LAYOUT_PENDING`, `ENV_PENDING`, `HOVER_PENDING`, `TIPS_PENDING`). The sole exception is `WM_ENDSESSION` (when `wp.0 != 0`), which calls `exit()` directly to flush writes before Windows terminates the session; `exit()` checks `ui_busy()` and re-posts `WM_APP_EXIT` if `UI` is currently borrowed, otherwise takes `UI` out immediately and calls `Ui::exit`.
   2. Only `WM_APP_*` handlers borrow `UI` state; if already borrowed during a nested dispatch, the message is re-posted.
   3. No borrow is held across the menu's modal loop (`MENU_OPEN` suppresses hover cards while open).
 - **View building (`views`, `captions_for`, `distinguishing_word`)**: orders shown devices, hides excluded ones, marks offline grace devices with `×` (clearing stale low/charging styling), and generates compact 3-character uppercase disambiguation captions when multiple shown devices share a `DeviceKind` (falling back to last 3 letters or `1, 2, ...` ordinals on clashes).
@@ -54,7 +54,7 @@
 
 - **Anchoring, left/right placement, and obstacles**: `place_widget` places the strip on the right (`WidgetSide::Right`, default) left of `TrayNotifyWnd` (or `ClockButton` / UIA `SystemTrayIcon` on secondary taskbars), stepping past Win10 weather (`ShellFeedsTaskbarViewWindow` / `DynamicContent2`) and Win11 `WidgetsButton` (`step_past`), then shifting inward by the DPI-scaled `widget_offset` while keeping the clamped rectangle clear of all obstacles (`overlaps_obstacle` / `step_past_right`); if the strip is too wide to fit between the left edge and `right_anchor` (`max_left < edge_min`), `place_widget` returns `None` so the strip hides on that taskbar (and falls back to tray icons if no bar can host it) instead of overlapping the tray. On centered Windows 11 XAML taskbars (`WidgetSide::Left`), it anchors at the taskbar's left edge, steps right past `WidgetsButton` (`step_past_right`), applies `widget_offset` while clamping monotonically to the rightmost obstacle-free slot before `center_left` so nudging never flips sides, and falls back to right-anchored placement automatically on Windows 10, left-aligned Win11 taskbars, RTL taskbars, or whenever centered icons (`center_left`) leave insufficient room at offset 0. `resolve_placements` pins fallback right-placed bars to their natural right position (`offset = 0`) when another bar is placed on the left so nudging never moves any displayed strip opposite to the command, while `Widgets::effective_side` exposes the active placement side so menu nudge controls match the rendered strip. Auto-hide follows the parent automatically.
 - **Win10 task buttons**: narrows primary `ReBarWindow32` (`narrow_task_buttons`) on a dedicated windowless `narrower_thread` using `SWP_ASYNCWINDOWPOS` when placed on the right so Explorer never waits on the UI thread, and posts `WM_SIZE` to restore full width when hiding, switching to left placement, or exiting.
-- **Event-driven hooks**: installs out-of-context WinEvent hooks (`SetWinEventHook`) strictly on the taskbar threads (`is_layout_trigger`) to re-layout and raise covered widgets without polling.
+- **Event-driven hooks**: installs out-of-context WinEvent hooks (`SetWinEventHook`) strictly on the taskbar threads (`is_layout_trigger`) to re-layout and raise covered widgets without polling; `is_covered` (via `walk_z_covered`) walks at most `MAX_Z_WALK` `GW_HWNDPREV` siblings, stops if the walk returns to the widget itself, and raises when a visible sibling's rect intersects the widget's target rect (`rects_intersect`) or when a cyclic/over-deep Z-order chain hits the walk bound, avoiding both UI hangs and unnecessary `SetWindowPos` storms.
 - **Win11 XAML UIA thread (`uia_thread`)**: runs in an MTA thread with no windows, finding secondary clocks, `WidgetsButton`, and the leftmost centered taskbar button (`StartButton`, `SearchButton`, `TaskViewButton`, `Appid:*` -> `Parts::center_left`) in a single `FindAll` pass; retries missing secondary clocks every 500 ms up to 10 s and polls every 5 s (`polls_uia`) whenever `WidgetsButton` sits beside the tray (re-reading its bounding rect) or `WidgetSide::Left` is selected (re-running `look_up` in `read_widgets_again` so both `center_left` and `WidgetsButton` stay current as centered taskbar controls change).
 - **Monitor selection (`select`)**: falls back to all taskbars temporarily when a chosen monitor is disconnected, its secondary clock has not arrived from UIA yet, or left placement cannot fit on an unanchored secondary XAML taskbar, then narrows once a valid placement is available.
 
@@ -86,7 +86,7 @@
 `crates/app/src/ui/tray.rs` implements the notification-area fallback (`Tray`, `sync`, `NotifyArea`):
 
 - Shows one numbered icon (`1, 2, ...`) per visible device (percent digits or device glyph), or one placeholder icon when no device is present so the menu stays reachable.
-- Updates tooltips independently of icons (`Action::Tip`), preserves `NIF_SHOWTIP`, truncates long tooltips via `fit_tip` (trimming the device name with `…` without splitting UTF-16 surrogate pairs), and clears tracked icons on `TaskbarCreated`.
+- Updates tooltips independently of icons (`Action::Tip`), preserves `NIF_SHOWTIP`, truncates long tooltips via `fit_tip` (trimming the device name with `…` without splitting UTF-16 surrogate pairs) and surrogate-safe `copy_wide`, and clears tracked icons on `TaskbarCreated`.
 
 ## Tray Fallback Policy
 
@@ -103,7 +103,7 @@
 
 `crates/app/src/ui/notify.rs` shows low-battery warnings via `Shell_NotifyIconW` warning balloons (rendered as Windows 10/11 toasts without an AppUserModelID):
 
-- Reuses the device's tray icon in tray mode, or adds a temporary icon (`TEMP_ICON_ID`, auto-removed after `TEMP_ICON_MS` = 60 s via `NOTIFY_TIMER`, on mode switches, `TaskbarCreated`, or exit).
+- Reuses the device's tray icon in tray mode, or adds a temporary icon (`TEMP_ICON_ID`, auto-removed after `TEMP_ICON_MS` = 60 s via `NOTIFY_TIMER`, on mode switches, `TaskbarCreated`, or exit) and updates it via `Action::Modify` when a subsequent alert switches device, level text, tooltip, or theme.
 - `delete_on_trip` lets the watchdog remove a live temporary icon before calling `ExitProcess` if Explorer is responsive.
 
 ## Release Page Handoff
@@ -116,7 +116,7 @@
 
 - The UI thread sends initial copies and incremental sample updates (`Update`) over a channel + `PostMessageW(WM_APP_UPDATES)`; `close` waits at most 1 s on exit.
 - Lists snapshot devices in user order (including hidden/offline) followed by disconnected devices present in history (by remembered `Settings::names` or key).
-- Double-buffers chart and time-left painting through a memory bitmap (`WS_CLIPCHILDREN`) and handles `WM_DPICHANGED`, `WM_GETMINMAXINFO`, and dialog keyboard navigation (`IsDialogMessageW`).
+- Double-buffers chart and time-left painting through a memory bitmap (`WS_CLIPCHILDREN`) and handles `WM_DPICHANGED` (re-laying out and invalidating even when the clamped size does not change), `WM_GETMINMAXINFO`, and dialog keyboard navigation (`IsDialogMessageW`).
 
 ## History Chart
 
@@ -124,7 +124,7 @@
 
 - `plot` extracts awake lines (`Line`, carrying in the last sample before the window start), bridges (`BridgeKind`: dashed sleep bridges within `BRIDGE_MAX_CHANGE` = 5% and dotted rising bridges for >5% rises across sleep/unobserved gaps indicating likely off-PC charging), and charging shaded spans; continues short unobserved restarts within `SHORT_GAP_MS` (5 min) and `BRIDGE_MAX_CHANGE`, and omits `provisional` wake readings.
 - `columns` downsamples to a bounded number of sub-pixel points per pixel column, collapsing sub-visible sleep bridges (`< MIN_BRIDGE_PX` = 3 px) into continuous lines, smoothing small per-column jitter (`<= COLUMN_JITTER` = 3%) to a mean while keeping larger swings, and widening multi-minute charging spans (`>= MIN_CHARGE_WIDEN_MS` = 60 s) to a minimum visible width before sorting and merging bands.
-- `paint` draws axes, shading, and grid with GDI (restoring DC state before deleting pens/brushes) and strokes antialiased lines via Direct2D (`Engine::stroke`) with GDI fallback.
+- `paint` selects light defaults or a dark/high-contrast system palette (`system_colors`, `colors_for` via `COLOR_WINDOW`/`COLOR_WINDOWTEXT`), draws axes, shading, and grid with GDI (restoring DC state before deleting pens/brushes), and strokes antialiased lines via Direct2D (`Engine::stroke`) with GDI fallback.
 
 ## Widget Watchdog
 
