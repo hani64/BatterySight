@@ -199,7 +199,7 @@ The troubleshooting log stays on your PC unless you share it. It can contain dev
 <details>
 <summary>What the files contain</summary>
 
-Both use device ids (such as unit ids) as keys. `settings.toml` also keeps each device's last seen name (which may be one you gave it) so the history can name it; names without history are removed at start. `history.tsv` has one line per sample: time, device, level, charging, awake/asleep/offline, millivolts when known, and the source. Lines it can't read and samples older than 30 days are removed at start; unreadable lines or samples dated more than a day ahead are first copied to `history.tsv.bad`.
+Both use device ids (such as unit ids) as keys. `settings.toml` also keeps each device's last seen name (which may be one you gave it, or a Windows Bluetooth friendly name that can include a short device suffix) so the history can name it; names without history are removed at start. `history.tsv` has one line per sample: time, device, level, charging, awake/asleep/offline, millivolts when known, and the source. Lines it can't read and samples older than 30 days are removed at start; unreadable lines or samples dated more than a day ahead are first copied to `history.tsv.bad`.
 
 </details>
 
