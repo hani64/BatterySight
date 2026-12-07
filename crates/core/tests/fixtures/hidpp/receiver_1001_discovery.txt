@@ -1,0 +1,30 @@
+# LIGHTSPEED receiver 046D:C547 with a HID++ 2.0 device reporting battery via
+# feature 0x1001 (Battery Voltage, mapped via SolaarLiIon curve).
+#
+# Synthetic transcript built from Linux drivers/hid/hid-logitech-hidpp.c
+# (hidpp20_battery_map_status_voltage) and Solaar hidpp20.py.
+
+out short 10 FF 81 00 00 00 00
+in  short 10 FF 81 00 00 01 00
+out short 10 FF 80 02 02 00 00
+in  short 10 FF 80 02 00 00 00
+in  short 10 01 41 04 00 00 00
+out short 10 01 00 1B 00 00 5A
+in  long  11 01 00 1B 04 02 5A
+out short 10 01 00 0B 00 05 00
+in  long  11 01 00 0B 00
+out short 10 01 00 0B 00 03 00
+in  long  11 01 00 0B 02
+# 0x1004 absent, 0x1000 absent -> 0x1001 present at index 4.
+out short 10 01 00 0B 10 04 00
+in  long  11 01 00 0B 00
+out short 10 01 00 0B 10 00 00
+in  long  11 01 00 0B 00
+out short 10 01 00 0B 10 01 00
+in  long  11 01 00 0B 04
+# 0x0003 fn 0: unit id 55667788.
+out short 10 01 02 0B 00 00 00
+in  long  11 01 02 0B 00 55 66 77 88
+# 0x1001 fn 0: 3922 mV (0x0F52 -> 70 % on SolaarLiIon), flags 0x00 (discharging).
+out short 10 01 04 0B 00 00 00
+in  long  11 01 04 0B 0F 52 00 00

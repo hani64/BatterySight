@@ -1,0 +1,31 @@
+# LIGHTSPEED receiver 046D:C547 with a HID++ 2.0 device reporting battery via
+# feature 0x1000 (Battery Level Status).
+#
+# Synthetic transcript built from Linux drivers/hid/hid-logitech-hidpp.c
+# (hidpp20_batterylevel_map_status_capacity).
+
+out short 10 FF 81 00 00 00 00
+in  short 10 FF 81 00 00 01 00
+out short 10 FF 80 02 02 00 00
+in  short 10 FF 80 02 00 00 00
+in  short 10 01 41 04 00 00 00
+out short 10 01 00 1B 00 00 5A
+in  long  11 01 00 1B 04 02 5A
+# 0x0005 name/type -> absent, 0x0003 firmware/unit -> index 2.
+out short 10 01 00 0B 00 05 00
+in  long  11 01 00 0B 00
+out short 10 01 00 0B 00 03 00
+in  long  11 01 00 0B 02
+# 0x1004 absent -> 0x1000 present at index 5.
+out short 10 01 00 0B 10 04 00
+in  long  11 01 00 0B 00
+out short 10 01 00 0B 10 00 00
+in  long  11 01 00 0B 05
+# 0x0003 fn 0: unit id 11223344.
+out short 10 01 02 0B 00 00 00
+in  long  11 01 02 0B 00 11 22 33 44
+# 0x1000 fn 0: 65 % (0x41), next level 50 %, status 0 (discharging).
+out short 10 01 05 0B 00 00 00
+in  long  11 01 05 0B 41 32 00 00
+# 0x1000 broadcast push (fn 0, sw_id 0): 60 % (0x3C), status 1 (recharging).
+in  long  11 01 05 00 3C 32 01 00
