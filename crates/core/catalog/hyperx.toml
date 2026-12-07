@@ -38,7 +38,7 @@ pids = [0x08BE]
 kind = "headset"
 engine = "hyperx"
 status = "source-verified"
-source = "HaloBattery #26 (Windows FF13:FF00 MI_02 descriptor and battery exchange); HeadsetControl hyperx_cloud_alpha_2_wireless.hpp (FB 0A link events)"
+source = "HaloBattery #26 (Windows FF13:FF00 MI_02 descriptor and battery exchange); HeadsetControl hyperx_cloud_alpha_2_wireless.hpp (FB 0A link events); HeadsetAutoSwitch Alpha2Monitor.cs (52 01 link query)"
 send = { usage_page = 0xFF13, usage = 0xFF00, interface = 2, input_len = 64, output_len = 64 }
 hyperx = "universal"
 quirks = { query_wakes = true }

@@ -1968,6 +1968,73 @@ fn hyperx_universal_52_01_probe_reads_50_02_only_when_linked() {
 }
 
 #[test]
+fn hyperx_universal_53_01_01_with_dropped_or_unsent_50_02_does_not_suppress_wake() {
+    let mut hub = hub();
+    hyperx_sent(
+        hub.handle(HubInput::GroupArrived(hyperx_universal_alpha()), 0),
+        64,
+        &[0x52, 1],
+    );
+    hyperx_input(&mut hub, 10, 64, &[0x53, 1, 1], &[0x50, 2]);
+    assert!(hub.snapshot().is_empty());
+
+    hyperx_input(&mut hub, 2_000, 64, &[0xFB, 0x0A, 1], &[]);
+    assert_eq!(hub.next_deadline(), Some(4_000));
+    hyperx_sent(hub.handle(HubInput::RefreshNow, 4_000), 64, &[]);
+    hyperx_sent(hub.handle(HubInput::Tick, 4_000), 64, &[0x50, 2]);
+    hyperx_input(
+        &mut hub,
+        4_010,
+        64,
+        &[0x51, 2, 70, 0, 26, 0, 0x20, 0x0F],
+        &[],
+    );
+    assert_eq!(hub.snapshot()[0].presence, Presence::Online);
+    assert_eq!(hub.snapshot()[0].level, Some(Level::Percent(70)));
+
+    hyperx_input(&mut hub, 5_000, 64, &[0xFB, 0x0A, 0], &[]);
+    assert_eq!(hub.snapshot()[0].presence, Presence::Offline);
+
+    hyperx_sent(hub.handle(HubInput::RefreshNow, 10_000), 64, &[0x52, 1]);
+    hyperx_input(&mut hub, 10_010, 64, &[0x53, 1, 1], &[0x50, 2]);
+    assert_eq!(hub.snapshot()[0].presence, Presence::Offline);
+    hub.handle(
+        HubInput::WriteNotSent {
+            collection: RX,
+            bytes: hyperx_packet(64, &[0x50, 2]),
+        },
+        10_011,
+    );
+    hyperx_input(
+        &mut hub,
+        10_012,
+        64,
+        &[0x51, 2, 99, 0, 26, 0, 0x20, 0x0F],
+        &[],
+    );
+    assert_eq!(hub.snapshot()[0].presence, Presence::Offline);
+    assert_eq!(hub.snapshot()[0].level, Some(Level::Percent(70)));
+
+    hyperx_sent(hub.handle(HubInput::RefreshNow, 10_020), 64, &[0x52, 1]);
+    hyperx_input(&mut hub, 10_030, 64, &[0x53, 1, 1], &[0x50, 2]);
+    assert_eq!(hub.snapshot()[0].presence, Presence::Offline);
+
+    hyperx_input(&mut hub, 12_000, 64, &[0xFB, 0x0A, 1], &[]);
+    assert_eq!(hub.next_deadline(), Some(14_000));
+    hyperx_sent(hub.handle(HubInput::Tick, 14_000), 64, &[0x50, 2]);
+    hyperx_input(
+        &mut hub,
+        14_010,
+        64,
+        &[0x51, 2, 68, 1, 26, 0, 0x10, 0x0F],
+        &[],
+    );
+    assert_eq!(hub.snapshot()[0].presence, Presence::Online);
+    assert_eq!(hub.snapshot()[0].level, Some(Level::Percent(68)));
+    assert_eq!(hub.snapshot()[0].charge, Charge::Charging);
+}
+
+#[test]
 fn hyperx_ngenuity3_cloud_iii_s_replay_and_pushes() {
     for pid in [0x06BE, 0x02CC] {
         let mut hub = hub();
@@ -1998,6 +2065,14 @@ fn hyperx_ngenuity3_cloud_iii_s_replay_and_pushes() {
             64,
             &[0x0C, 0x02, 0x03, 0x01, 0x00, 0x02],
         );
+        for ignored in [
+            &[0x0C, 0x02, 0x03, 0x00, 0x00, 0x02, 0x02][..],
+            &[0x0C, 0x02, 0x03, 0x01, 0x01, 0x02, 0x02],
+            &[0x0C, 0x02, 0x03, 0x01, 0x00, 0x02, 0x03],
+            &[0x0C, 0x02, 0x03, 0x01, 0x00, 0x02, 0xFE],
+        ] {
+            hyperx_input(&mut hub, 5, 64, ignored, &[]);
+        }
         hyperx_input(
             &mut hub,
             10,
@@ -2007,10 +2082,24 @@ fn hyperx_ngenuity3_cloud_iii_s_replay_and_pushes() {
         );
         hyperx_input(
             &mut hub,
+            15,
+            64,
+            &[0x0C, 0x02, 0x03, 0x00, 0x00, 0x06, 12],
+            &[],
+        );
+        hyperx_input(
+            &mut hub,
             20,
             64,
             &[0x0C, 0x02, 0x03, 0x01, 0x00, 0x06, 76],
             &[0x0C, 0x02, 0x03, 0x01, 0x00, 0x48],
+        );
+        hyperx_input(
+            &mut hub,
+            25,
+            64,
+            &[0x0C, 0x02, 0x03, 0x00, 0x00, 0x48, 0x02],
+            &[],
         );
         hyperx_input(
             &mut hub,
@@ -2035,6 +2124,15 @@ fn hyperx_ngenuity3_cloud_iii_s_replay_and_pushes() {
         assert_eq!(state.charge, Charge::Full);
         assert_eq!(state.source, Source::Push);
 
+        for ignored in [
+            &[0x0D, 0x02, 0x03, 0x00, 0x0C, 0x02][..],
+            &[0x0D, 0x02, 0x03, 0x00, 0x0C, 0xFF],
+            &[0x0D, 0x02, 0x03, 0x01, 0x0C, 0x00],
+        ] {
+            hyperx_input(&mut hub, 41, 64, ignored, &[]);
+        }
+        assert_eq!(hub.snapshot()[0].presence, Presence::Online);
+
         hyperx_input(&mut hub, 42, 64, &[0x0D, 0x02, 0x03, 0x00, 0x0C, 0x00], &[]);
         assert_eq!(hub.snapshot()[0].presence, Presence::Offline);
 
@@ -2044,20 +2142,57 @@ fn hyperx_ngenuity3_cloud_iii_s_replay_and_pushes() {
         hyperx_input(&mut hub, 44, 64, &[0x0D, 0x02, 0x03, 0x00, 0x0C, 0x00], &[]);
         assert_eq!(hub.snapshot()[0].presence, Presence::Offline);
 
+        for off_state in [0x00, 0x01, 0xFF] {
+            let at = 10_000 + Ms::from(off_state) * 100;
+            hyperx_sent(
+                hub.handle(HubInput::RefreshNow, at),
+                64,
+                &[0x0C, 0x02, 0x03, 0x01, 0x00, 0x02],
+            );
+            hyperx_input(
+                &mut hub,
+                at + 10,
+                64,
+                &[0x0C, 0x02, 0x03, 0x01, 0x00, 0x02, off_state],
+                &[],
+            );
+            assert_eq!(hub.snapshot()[0].presence, Presence::Offline);
+            assert_eq!(hub.snapshot()[0].level, Some(Level::Percent(77)));
+        }
+
         hyperx_sent(
-            hub.handle(HubInput::RefreshNow, 10_000),
+            hub.handle(HubInput::RefreshNow, 40_000),
             64,
             &[0x0C, 0x02, 0x03, 0x01, 0x00, 0x02],
         );
         hyperx_input(
             &mut hub,
-            10_010,
+            40_010,
             64,
-            &[0x0C, 0x02, 0x03, 0x01, 0x00, 0x02, 0xFF],
+            &[0x0C, 0x02, 0x03, 0x01, 0x00, 0x02, 0x02],
+            &[0x0C, 0x02, 0x03, 0x01, 0x00, 0x06],
+        );
+        hyperx_input(
+            &mut hub,
+            40_020,
+            64,
+            &[0x0C, 0x02, 0x03, 0x01, 0x00, 0x06, 75],
+            &[0x0C, 0x02, 0x03, 0x01, 0x00, 0x48],
+        );
+        assert_eq!(hub.snapshot()[0].presence, Presence::Online);
+        hyperx_input(
+            &mut hub,
+            40_030,
+            64,
+            &[0x0C, 0x02, 0x03, 0x01, 0x00, 0x48, 0xFF],
             &[],
         );
         assert_eq!(hub.snapshot()[0].presence, Presence::Offline);
-        assert_eq!(hub.snapshot()[0].level, Some(Level::Percent(77)));
+        hyperx_sent(
+            hub.handle(HubInput::RefreshNow, 40_031),
+            64,
+            &[0x0C, 0x02, 0x03, 0x01, 0x00, 0x02],
+        );
     }
 }
 

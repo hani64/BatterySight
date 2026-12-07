@@ -139,10 +139,20 @@ impl HyperxReport {
                 Charging(charge(*value, false)?),
             ),
             (Self::Alpha21bb, [0x21, 0xBB, 0x23, 0 | 1, ..]) => (None, Mute),
-            (Self::Ngenuity3, [0x0C, 0x02, 0x03, _, _, 0x02, state, ..]) => {
-                (Some(Query::Link), Link(*state == 2))
-            }
-            (Self::Ngenuity3, [0x0C, 0x02, 0x03, _, _, 0x06, level, ..]) => {
+            (
+                Self::Ngenuity3,
+                [
+                    0x0C,
+                    0x02,
+                    0x03,
+                    0x01,
+                    0x00,
+                    0x02,
+                    state @ (0 | 1 | 2 | 0xFF),
+                    ..,
+                ],
+            ) => (Some(Query::Link), Link(*state == 2)),
+            (Self::Ngenuity3, [0x0C, 0x02, 0x03, 0x01, 0x00, 0x06, level, ..]) => {
                 let event = if *level == 0xFF {
                     Link(false)
                 } else if *level <= 100 {
@@ -152,20 +162,24 @@ impl HyperxReport {
                 };
                 (Some(Query::Battery), event)
             }
-            (Self::Ngenuity3, [0x0C, 0x02, 0x03, _, _, 0x48, value, ..]) => {
-                if *value == 0xFF {
-                    return None;
-                }
-                (Some(Query::Charge), Charging(charge(*value, true)?))
+            (Self::Ngenuity3, [0x0C, 0x02, 0x03, 0x01, 0x00, 0x48, value, ..]) => {
+                let event = if *value == 0xFF {
+                    Link(false)
+                } else {
+                    Charging(charge(*value, true)?)
+                };
+                (Some(Query::Charge), event)
             }
-            (Self::Ngenuity3, [0x0D, 0x02, 0x03, _, 0x01, level @ 0..=100, ..]) => {
+            (Self::Ngenuity3, [0x0D, 0x02, 0x03, 0x00, 0x01, level @ 0..=100, ..]) => {
                 (None, Battery(*level, None))
             }
-            (Self::Ngenuity3, [0x0D, 0x02, 0x03, _, 0x0A, value, ..]) => {
+            (Self::Ngenuity3, [0x0D, 0x02, 0x03, 0x00, 0x0A, value, ..]) => {
                 (None, Charging(charge(*value, true)?))
             }
-            (Self::Ngenuity3, [0x0D, 0x02, 0x03, _, 0x0C, state, ..]) => (None, Link(*state == 1)),
-            (Self::Ngenuity3, [0x0D, 0x02, 0x03, _, 0x03, ..]) => (None, Mute),
+            (Self::Ngenuity3, [0x0D, 0x02, 0x03, 0x00, 0x0C, state @ (0 | 1), ..]) => {
+                (None, Link(*state == 1))
+            }
+            (Self::Ngenuity3, [0x0D, 0x02, 0x03, 0x00, 0x03, 0 | 1, ..]) => (None, Mute),
             _ => return None,
         })
     }
@@ -315,8 +329,11 @@ impl HyperxEngine {
 
     fn wake_active(&self, now: Ms) -> bool {
         match self.wake {
-            Some(Wake::LinkProbe { until, .. } | Wake::Reply { until }) => now <= until,
-            Some(Wake::Grace { at, .. }) => now < at,
+            Some(
+                Wake::LinkProbe { until, .. }
+                | Wake::Grace { at: until, .. }
+                | Wake::Reply { until },
+            ) => now <= until,
             None => false,
         }
     }
@@ -366,18 +383,13 @@ impl HyperxEngine {
                 self.wake = Some(Wake::Reply {
                     until: expires.min(now.saturating_add(UNIVERSAL_REPLY_MS)),
                 });
-                let mut actions: Vec<_> = self
-                    .observe(Event::Link(true), Source::Query)
-                    .into_iter()
-                    .collect();
-                actions.push(Action::Send {
+                vec![Action::Send {
                     grant,
                     collection: self.command,
                     kind: ReportKind::Output,
                     bytes: UNIVERSAL.to_vec(),
                     deadline: None,
-                });
-                actions
+                }]
             }
             [0x51, 0x02, level @ 0..=100, charge, _, _, lo, hi, ..] => {
                 let charge = match charge {
@@ -590,6 +602,31 @@ impl Engine for HyperxEngine {
             actions.push(action);
         }
         actions
+    }
+
+    fn on_write_not_sent(&mut self, collection: CollectionId, bytes: &[u8]) {
+        if collection != self.command {
+            return;
+        }
+        if self.report == HyperxReport::Universal {
+            let matches = match self.wake {
+                Some(Wake::LinkProbe { .. }) => bytes == UNIVERSAL_LINK,
+                Some(Wake::Reply { .. }) => bytes == UNIVERSAL,
+                Some(Wake::Grace { .. }) | None => false,
+            };
+            if matches {
+                self.wake = None;
+            }
+            return;
+        }
+        if let Some(pending) = self.pending
+            && self
+                .report
+                .legacy_commands()
+                .is_some_and(|commands| commands[pending.query as usize] == bytes)
+        {
+            self.pending = None;
+        }
     }
 
     fn on_tick(&mut self, now: Ms) -> Vec<Action> {

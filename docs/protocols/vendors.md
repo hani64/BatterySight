@@ -39,13 +39,13 @@
 - Off bursts include a zero-voltage battery push that is handled as off/asleep rather than a 0% sample.
 - Same-selector traffic from another open handle (e.g., NGENUITY) can satisfy an in-flight step at most once and never opens, extends, or restarts a grant.
 - **NGENUITY-3 (`0C 02 03` / `0D 02 03`)**:
-  - Strictly enforces byte `[3] == 0x01` (GET) in `BytePattern::Exact` write rules so settings SET commands (`0x00`) are never admitted; `0xFF` values mean off/unavailable (never 0%).
-  - Spontaneous `0D 02 03` input notifications update battery (`0x01`), charge (`0x0A`), and link (`0x0C`) passively without periodic polling.
+  - Strictly enforces byte `[3] == 0x01` (GET) and `[4] == 0x00` in both `BytePattern::Exact` write rules and `0x0C` reply decoding so settings SET commands/echoes (`0x00`) are never admitted; `0xFF` values on link (`0x02`), battery (`0x06`), and charge (`0x48`) replies clear the pending query and mark the headset offline (never 0%), while unknown state values are ignored.
+  - Spontaneous `0D 02 03 00` input notifications update battery (`0x01`), charge (`0x0A`), and link (`0x0C`, `0` offline / `1` online) passively without periodic polling.
 - **Universal receivers**:
   - Only dedicated target `0` is admitted (routing bits are never masked).
   - `FF` ACKs/NACKs never advance battery state.
-  - On `Arrival`, `Resume`, and `RefreshNow`, sends the dongle-local `52 01` link probe (`Wake::LinkProbe`, never waking a sleeping device) and issues one `50 02` battery read only when a matching `53 01 01` reply arrives inside the probe window; unsolicited `53 01 01` from another handle is ignored, while `53 01 00` always disproves a link (`Offline`) and cancels any pending probe/wake.
-  - `FB 0A 01` link edges obtain scheduler authority on the input edge and spend it after the settle grace.
+  - On `Arrival`, `Resume`, and `RefreshNow`, sends the dongle-local `52 01` link probe (`Wake::LinkProbe`, never waking a sleeping device) and issues one `50 02` battery read only when a matching `53 01 01` reply arrives inside the probe window (deferring the online transition until `51 02` arrives so a dropped or unsent `50 02` never suppresses a subsequent `FB 0A 01` wake); unsolicited `53 01 01` from another handle is ignored, while `53 01 00` always disproves a link (`Offline`) and cancels any pending probe/wake.
+  - `FB 0A 01` link edges obtain scheduler authority on the input edge and spend it after the settle grace; `on_write_not_sent` clears the matching pending probe/reply or legacy query.
   - Push and query replies share the same frame shape with no transaction ID.
 
 ## Rapoo

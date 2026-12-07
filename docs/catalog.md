@@ -47,7 +47,7 @@ Each `[[device]]` row declares:
   - `03F0:05B7` / `03F0:0C9D` / `03F0:0FCC` (Cloud III Wireless / Cloud II Core): Windows `05B7` event capture in HyperBatteryMonitor `#13`; Windows `0FCC` selector/exchange in HaloBattery `#435`/`#436`.
   - `03F0:0995` (Cloud II Core Wireless): NGENUITY capture and analysis in HaloBattery `#155`/`#177`.
   - `03F0:098D` (Cloud Alpha Wireless): Interleaved `25` push and query replies in HyperHeadset `#26`; Windows caps in HaloBattery `#220`/`#318`.
-  - `03F0:08BE` (Cloud Alpha 2 Wireless): Windows HID descriptor/captures in HaloBattery `#26`.
+  - `03F0:08BE` (Cloud Alpha 2 Wireless): Windows HID descriptor/captures in HaloBattery `#26`; `FB 0A` link events in HeadsetControl; `52 01` link query in HeadsetAutoSwitch.
   - `03F0:0F98` (Pulsefire Haste 2 Wireless): NGENUITY USB capture and HID descriptor in `ngenuity-linux-cli`; native Windows collection in `lares` PR `#85`.
   - `03F0:06BE` / `03F0:02CC` (Cloud III S Wireless): NGENUITY-3 `0C 02 03` GET / `0D 02 03` push protocol on `01C0:0001` in HyperHeadset `#36`, HyperBatteryMonitor, and HyperX-Cloud-2-Battery-Monitor.
 
