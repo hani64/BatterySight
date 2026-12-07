@@ -42,7 +42,7 @@
 | Microsoft | Xbox controllers on a USB cable | Tested |
 | Microsoft | Xbox controllers on the Xbox Wireless Adapter | Untested |
 | SteelSeries | Arctis Nova 7, Nova 5, Nova 3P/3X, Arctis 7+, GameBuds, Nova Pro Wireless, Nova Pro Omni, Nova Elite | Untested |
-| HyperX | Cloud III, Cloud II Core, Cloud Alpha, Cloud Alpha 2 (Wireless), Pulsefire Haste 2 Wireless | Untested |
+| HyperX | Cloud III, Cloud III S, Cloud II Core, Cloud Alpha, Cloud Alpha 2 (Wireless), Pulsefire Haste 2 Wireless | Untested |
 | Pulsar | Mice on Fusion2 1K/8K and Feinmann 8K dongles | Untested |
 | Rapoo | VT7, VT2 Pro Max, VT9 Pro V2, VT1 SE, VT7 SE, VT9 Pro, VT3 Pro, VT3 Pro Max, VT3 Air / VT0 Air MAX, VT3S Air Max, VT3/VT3S Pro V2, VT3 Max V2, VT3 Max Master V2, VT7/VT7S Pro V2, VT9 Air Max V2, VT0, VT0 Max | Untested |
 
@@ -74,7 +74,7 @@
 | HyperX Cloud II Core Wireless | Dongle, 03F0: 0995 | As Cloud III |
 | HyperX Cloud Alpha Wireless | Dongle, 03F0: 098D | As Cloud III, plus while sound is audible, at the "Check battery while in use" interval |
 | HyperX Cloud Alpha 2 Wireless | Dongle, 03F0: 08BE | Probes dongle link state (`52 01`) when found, on resume, and "Refresh now" (reading battery only when linked), and at most once per link-up if it has not reported within 2 s |
-| HyperX Pulsefire Haste 2 Wireless | Receiver, 03F0: 0F98 | As Cloud Alpha 2 |
+| HyperX Pulsefire Haste 2 Wireless | Receiver, 03F0: 0F98 | Asked at most once per link-up if it has not reported within 2 s |
 | HyperX Cloud III S Wireless | Dongle, 03F0: 06BE, 02CC | Headset reports; asked when found, on resume, "Refresh now" |
 | Pulsar Fusion2 1K, 8K | Receiver, 3710: 5402, 5403 | Mouse reports on link-up; asked when found, on resume, "Refresh now", once on a silent link-up, and while linked at the "Check battery while in use" interval (default 10 min, min 1 min) |
 | Pulsar Feinmann 8K | Receiver, 3710: 5404 | Asked only when found, on resume, "Refresh now" |
@@ -153,7 +153,7 @@ It never changes your devices' settings, and it never records or plays audio: it
 
 Apart from turning on a Logitech receiver's device notifications, everything it sends is a battery or connection question. A plugged-in device that is busy before it is recognised is asked again after 2 s, 10 s and 60 s, then not until a resume or "Refresh now" (which also retries it). Headset checks during use happen only while sound actually plays and never while the headset is off or asleep; while it charges they continue without sound (and may delay its auto power-off on the charger). Opening the menu never asks; an asleep device is left alone until it reports.
 
-Per brand: Rapoo mice, Bluetooth devices and Xbox controllers are never asked; SteelSeries headsets, HyperX Cloud III and Cloud II Core and the Pulsar Feinmann are not asked during use; HyperX Cloud Alpha 2 and Pulsefire Haste 2 only on link-up; the Cloud Alpha only while sound is audible; a Pulsar Fusion2 mouse only while its receiver reports it linked (the sources say reading it neither wakes nor keeps it awake). A headset's audio is matched through the container id Windows gives its audio endpoint and its HID interfaces; BatterySight only watches active audio sessions and the endpoint's peak meter.
+Per brand: Rapoo mice, Bluetooth devices and Xbox controllers are never asked; SteelSeries headsets, HyperX Cloud III, Cloud III S and Cloud II Core and the Pulsar Feinmann are not asked during use; HyperX Cloud Alpha 2 probes its dongle's link state (`52 01`) when found, on resume, and on "Refresh now" and reads battery only when linked or on link-up; HyperX Pulsefire Haste 2 only on link-up; the Cloud Alpha only while sound is audible; a Pulsar Fusion2 mouse only while its receiver reports it linked (the sources say reading it neither wakes nor keeps it awake). A headset's audio is matched through the container id Windows gives its audio endpoint and its HID interfaces; BatterySight only watches active audio sessions and the endpoint's peak meter.
 
 </details>
 

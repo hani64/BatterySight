@@ -1885,9 +1885,9 @@ fn hyperx_universal_alpha() -> HidGroup {
 
 #[test]
 fn hyperx_universal_valid_wake_push_cancels_grace_without_enabling_interval_reads() {
-    for (pid, page, usage, kind) in [
-        (0x08BE, 0xFF13, 0xFF00, DeviceKind::Headset),
-        (0x0F98, 0xFF00, 1, DeviceKind::Mouse),
+    for (pid, page, usage, kind, probes_link) in [
+        (0x08BE, 0xFF13, 0xFF00, DeviceKind::Headset, true),
+        (0x0F98, 0xFF00, 1, DeviceKind::Mouse, false),
     ] {
         let mut hub = hub();
         let group = hyperx_universal_group(pid, page, usage);
@@ -1896,7 +1896,12 @@ fn hyperx_universal_valid_wake_push_cancels_grace_without_enabling_interval_read
             .expect("documented dedicated universal collection");
         assert_eq!(selected.command_report_id(), Some(0x50));
         assert!(selected.reads(RX) && selected.sends(RX) && !selected.opens(OTHER));
-        hyperx_sent(hub.handle(HubInput::GroupArrived(group), 0), 64, &[0x52, 1]);
+        let expected_probe: &[u8] = if probes_link { &[0x52, 1] } else { &[] };
+        hyperx_sent(
+            hub.handle(HubInput::GroupArrived(group), 0),
+            64,
+            expected_probe,
+        );
         hyperx_sent(hub.handle(HubInput::Resume, 1), 64, &[]);
         hyperx_sent(hub.handle(HubInput::RefreshNow, 2), 64, &[]);
         hyperx_input(&mut hub, 3, 64, &[0x53, 1, 0], &[]);
@@ -1930,9 +1935,13 @@ fn hyperx_universal_valid_wake_push_cancels_grace_without_enabling_interval_read
             HubInput::SetIntervals([(reading.key.clone(), 1)].into()),
             2011,
         );
-        hyperx_sent(hub.handle(HubInput::RefreshNow, 600_000), 64, &[0x52, 1]);
+        hyperx_sent(
+            hub.handle(HubInput::RefreshNow, 600_000),
+            64,
+            expected_probe,
+        );
         hyperx_input(&mut hub, 600_001, 64, &[0x53, 1, 0], &[]);
-        hyperx_sent(hub.handle(HubInput::Resume, 600_002), 64, &[0x52, 1]);
+        hyperx_sent(hub.handle(HubInput::Resume, 600_002), 64, expected_probe);
         hyperx_input(&mut hub, 600_003, 64, &[0x53, 1, 0], &[]);
         hyperx_sent(
             hub.handle(HubInput::Activity(reading.key), 600_004),
@@ -1965,6 +1974,35 @@ fn hyperx_universal_52_01_probe_reads_50_02_only_when_linked() {
 
     hyperx_input(&mut hub, 50_020, 64, &[0x53, 1, 1], &[]);
     assert_eq!(hub.snapshot()[0].presence, Presence::Offline);
+
+    let mut zero_disc_hub = Hub::new(
+        Catalog::builtin(),
+        Policy {
+            discovery_budget: 0,
+            ..Policy::default()
+        },
+    );
+    hyperx_sent(
+        zero_disc_hub.handle(HubInput::GroupArrived(hyperx_universal_alpha()), 0),
+        64,
+        &[],
+    );
+    hyperx_sent(
+        zero_disc_hub.handle(HubInput::RefreshNow, 100),
+        64,
+        &[0x52, 1],
+    );
+    hyperx_input(&mut zero_disc_hub, 105, 64, &[0xFB, 0x0A, 1], &[]);
+    hyperx_input(&mut zero_disc_hub, 110, 64, &[0x53, 1, 1], &[0x50, 2]);
+    hyperx_input(
+        &mut zero_disc_hub,
+        120,
+        64,
+        &[0x51, 2, 79, 0, 26, 0, 0x40, 0x0F],
+        &[],
+    );
+    assert_eq!(zero_disc_hub.snapshot()[0].level, Some(Level::Percent(79)));
+    assert_eq!(zero_disc_hub.snapshot()[0].source, Source::Query);
 }
 
 #[test]

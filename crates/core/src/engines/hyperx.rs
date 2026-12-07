@@ -67,12 +67,20 @@ const fn rules(packets: [&'static [u8]; 3]) -> [WriteRule; 3] {
 }
 
 impl HyperxReport {
+    fn is_universal(self) -> bool {
+        matches!(self, Self::Universal | Self::UniversalLinkProbe)
+    }
+
+    fn probes_universal_link(self) -> bool {
+        self == Self::UniversalLinkProbe
+    }
+
     fn legacy_commands(self) -> Option<&'static [&'static [u8]; 3]> {
         match self {
             Self::Hx66 => Some(&HX66),
             Self::Alpha21bb => Some(&ALPHA),
             Self::Ngenuity3 => Some(&NGENUITY3),
-            Self::Universal => None,
+            Self::Universal | Self::UniversalLinkProbe => None,
         }
     }
 
@@ -92,7 +100,7 @@ impl HyperxReport {
         let alpha = self == Self::Alpha21bb;
         Capabilities {
             pushes_battery: matches!(self, Self::Hx66 | Self::Ngenuity3),
-            query_wakes: self == Self::Universal,
+            query_wakes: self.is_universal(),
             audio: alpha,
             awake_signal: false,
             charging: false,
@@ -352,6 +360,9 @@ impl HyperxEngine {
                 if self.online {
                     return Vec::new();
                 }
+                if matches!(self.wake, Some(Wake::LinkProbe { until, .. }) if now <= until) {
+                    return Vec::new();
+                }
                 self.wake = Some(Wake::Grace {
                     at: now.saturating_add(WAKE_GRACE_MS),
                     grant: None,
@@ -495,11 +506,11 @@ impl Engine for HyperxEngine {
     }
 
     fn group_one_shots(&self) -> bool {
-        true
+        self.report != HyperxReport::Universal
     }
 
     fn on_grant(&mut self, grant: &Grant, now: Ms) -> Vec<Action> {
-        if self.report == HyperxReport::Universal {
+        if self.report.is_universal() {
             if grant.subject != self.group_key || now > grant.expires_ms {
                 return Vec::new();
             }
@@ -513,10 +524,12 @@ impl Engine for HyperxEngine {
                 *permit = Some((grant.id, grant.expires_ms));
                 return Vec::new();
             }
-            if matches!(
-                grant.trigger,
-                Trigger::Arrival | Trigger::Resume | Trigger::RefreshNow
-            ) && grant.max_requests >= 2
+            if self.report.probes_universal_link()
+                && matches!(
+                    grant.trigger,
+                    Trigger::Arrival | Trigger::Resume | Trigger::RefreshNow
+                )
+                && grant.max_requests >= 2
                 && !self.wake_active(now)
             {
                 self.wake = Some(Wake::LinkProbe {
@@ -569,7 +582,7 @@ impl Engine for HyperxEngine {
         {
             return Vec::new();
         }
-        if self.report == HyperxReport::Universal {
+        if self.report.is_universal() {
             return self.universal_input(bytes, now);
         }
         let Some((reply, event)) = self.report.decode_legacy(bytes) else {
@@ -608,7 +621,7 @@ impl Engine for HyperxEngine {
         if collection != self.command {
             return;
         }
-        if self.report == HyperxReport::Universal {
+        if self.report.is_universal() {
             let matches = match self.wake {
                 Some(Wake::LinkProbe { .. }) => bytes == UNIVERSAL_LINK,
                 Some(Wake::Reply { .. }) => bytes == UNIVERSAL,
@@ -663,13 +676,15 @@ impl Engine for HyperxEngine {
         const HX66_RULES: [WriteRule; 3] = rules(HX66);
         const ALPHA_RULES: [WriteRule; 3] = rules(ALPHA);
         const NGENUITY3_RULES: [WriteRule; 3] = rules(NGENUITY3);
-        const UNIVERSAL_RULES: [WriteRule; 2] =
+        const UNIVERSAL_RULES: [WriteRule; 1] = [output_rule(&UNIVERSAL)];
+        const UNIVERSAL_LINK_RULES: [WriteRule; 2] =
             [output_rule(&UNIVERSAL_LINK), output_rule(&UNIVERSAL)];
         match self.report {
             HyperxReport::Hx66 => &HX66_RULES,
             HyperxReport::Alpha21bb => &ALPHA_RULES,
             HyperxReport::Ngenuity3 => &NGENUITY3_RULES,
             HyperxReport::Universal => &UNIVERSAL_RULES,
+            HyperxReport::UniversalLinkProbe => &UNIVERSAL_LINK_RULES,
         }
     }
 

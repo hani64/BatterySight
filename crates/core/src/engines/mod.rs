@@ -747,6 +747,37 @@ source = "Linux hid-logitech-hidpp"
             bytes[63] = 1;
             assert!(!allowed(role, ReportKind::Output, &bytes));
         }
+
+        let mut haste_group = self::group(0x03F0, 0xFF00, 1, 64);
+        haste_group.collections[0].pid = 0x0F98;
+        haste_group.collections[0].interface = Some(2);
+        let haste_id = haste_group.collections[0].id;
+        let haste_sel = select(&haste_group, &catalog).expect("documented haste collection");
+        let haste_engine = haste_sel.engine(&haste_group, &catalog).unwrap();
+        let haste_role = haste_sel.send_role(haste_id).unwrap();
+        let mut haste_bytes = [0; 64];
+        haste_bytes[..2].copy_from_slice(&[0x50, 2]);
+        assert!(
+            write_allowed(
+                &*haste_engine,
+                haste_role,
+                ReportKind::Output,
+                &haste_bytes,
+                GrantId(1)
+            )
+            .is_some()
+        );
+        haste_bytes[..2].copy_from_slice(&[0x52, 1]);
+        assert!(
+            write_allowed(
+                &*haste_engine,
+                haste_role,
+                ReportKind::Output,
+                &haste_bytes,
+                GrantId(1)
+            )
+            .is_none()
+        );
     }
 
     #[test]

@@ -51,6 +51,7 @@ pub enum HyperxReport {
     Hx66,
     Alpha21bb,
     Universal,
+    UniversalLinkProbe,
     Ngenuity3,
 }
 

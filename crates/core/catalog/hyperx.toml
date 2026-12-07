@@ -38,9 +38,9 @@ pids = [0x08BE]
 kind = "headset"
 engine = "hyperx"
 status = "source-verified"
-source = "HaloBattery #26 (Windows FF13:FF00 MI_02 descriptor and battery exchange); HeadsetControl hyperx_cloud_alpha_2_wireless.hpp (FB 0A link events); HeadsetAutoSwitch Alpha2Monitor.cs (52 01 link query)"
+source = "HaloBattery #26 (Windows FF13:FF00 MI_02 descriptor and battery exchange); HeadsetControl hyperx_cloud_alpha_2_wireless.hpp (FB 0A link events); HeadsetAutoSwitch src/Alpha2Monitor.cs:15,20,104,155-156 (52 01 -> 53 01 link query)"
 send = { usage_page = 0xFF13, usage = 0xFF00, interface = 2, input_len = 64, output_len = 64 }
-hyperx = "universal"
+hyperx = "universal-link-probe"
 quirks = { query_wakes = true }
 
 [[device]]
@@ -62,6 +62,6 @@ pids = [0x06BE, 0x02CC]
 kind = "headset"
 engine = "hyperx"
 status = "source-verified"
-source = "HyperHeadset cloud_iii_s_wireless.rs and #36 (0C 02 03 GET, 0D 02 03 pushes, 01C0:0001 64-byte); HyperBatteryMonitor Cloud3SAlternateReceiverDevice.cs (02CC); HyperX-Cloud-2-Battery-Monitor MainForm.cpp (0xFF off state)"
+source = "HyperHeadset src/devices/cloud_iii_s_wireless.rs:9,31-44,77 (06BE/02CC, 0C 02 03 GET, 0D 02 03 pushes, 0xFF off state); HyperBatteryMonitor Devices/Cloud3SAlternateReceiverDevice.cs:5-31,91-155 (02CC, 01C0:0001 64-byte, 0xFF invalid)"
 send = { usage_page = 0x01C0, usage = 1, input_len = 64, output_len = 64 }
 hyperx = "ngenuity3"
