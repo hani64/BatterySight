@@ -77,6 +77,7 @@
 | Pulsar Fusion2 1K, 8K | Receiver, 3710: 5402, 5403 | Mouse reports on link-up; asked when found, on resume, "Refresh now", once on a silent link-up, and while linked at the "Check battery while in use" interval (default 10 min, min 1 min) |
 | Pulsar Feinmann 8K | Receiver, 3710: 5404 | Asked only when found, on resume, "Refresh now" |
 | Rapoo VT7, VT2 Pro Max, VT9 Pro V2, VT1 SE, VT7 SE, VT9 Pro (1st gen, 185A), VT3 Pro | Receiver/cable, 24AE: 1413/4613, 1423, 14A9/46A9, 1A11/4A11, 1A00/4A00, 1205, 185A, 1215/4415 | Never asked: listens to the status the mouse sends while used; asleep after 60 s without one. No charging state |
+| Corsair Void / Void Pro / Void Elite Wireless, HS70 / HS70 Pro Wireless | Dongle, 1B1C: 0A14, 0A16, 0A1A, 0A2B, 0A38, 0A4F, 0A51, 0A55, 0A75, 1B23, 1B27 | Headset pushes `0x64` status; asked once when found, on resume, and "Refresh now" (charging hides inflated raw level until full) |
 
 </details>
 

@@ -2386,3 +2386,186 @@ fn sonix_push_proves_link_so_later_awake_pulse_is_not_dropped() {
         Some((ReportKind::GetFeature, 603_000)),
     );
 }
+
+fn corsair_void_group(pid: u16, output_len: u16) -> HidGroup {
+    HidGroup {
+        id: GroupId(1),
+        collections: vec![
+            Collection {
+                id: OTHER,
+                vid: 0x1B1C,
+                pid,
+                usage_page: 0xFF00,
+                usage: 1,
+                interface: Some(0),
+                input_len: 64,
+                input_report_05: None,
+                output_len: 64,
+                feature_len: 0,
+                product: String::new(),
+            },
+            Collection {
+                id: RX,
+                vid: 0x1B1C,
+                pid,
+                usage_page: 0xFFC5,
+                usage: 1,
+                interface: Some(3),
+                input_len: 5,
+                input_report_05: None,
+                output_len,
+                feature_len: 0,
+                product: String::new(),
+            },
+        ],
+    }
+}
+
+#[test]
+fn corsair_void_legacy_probe_pushes_charging_and_disconnect() {
+    for (pid, output_len, expected_name) in [
+        (0x0A55, 3, "Corsair Void Wireless family"),
+        (0x0A4F, 2, "Corsair HS70 Wireless family"),
+    ] {
+        let mut hub = hub();
+        let group = corsair_void_group(pid, output_len);
+        let selected = hub
+            .select_group(&group, |_, _| panic!("no metadata gate"))
+            .expect("corsair void collection");
+        assert_eq!(selected.command_report_id(), Some(0xC9));
+        assert!(selected.reads(RX) && selected.sends(RX) && !selected.opens(OTHER));
+
+        assert!(hub.handle(HubInput::GroupArrived(group), 0).is_empty());
+        assert_eq!(hub.next_deadline(), Some(100));
+        let mut expected_req = vec![0u8; usize::from(output_len)];
+        expected_req[..2].copy_from_slice(&[0xC9, 0x64]);
+        assert_eq!(
+            hub.handle(HubInput::Tick, 100),
+            [HubOutput::Send {
+                collection: RX,
+                kind: ReportKind::Output,
+                bytes: expected_req.clone(),
+                deadline: None,
+                set_id: None,
+            }]
+        );
+
+        assert!(
+            hub.handle(
+                HubInput::Report {
+                    collection: RX,
+                    origin: ReportOrigin::Input,
+                    bytes: vec![0x64, 0x00, 101, 177, 1],
+                },
+                105,
+            )
+            .is_empty()
+        );
+
+        let out = hub.handle(
+            HubInput::Report {
+                collection: RX,
+                origin: ReportOrigin::Input,
+                bytes: vec![0x64, 0x00, 0x80 | 74, 177, 1],
+            },
+            110,
+        );
+        assert_eq!(out, [HubOutput::StateChanged]);
+        let state = &hub.snapshot()[0];
+        assert_eq!(state.name, expected_name);
+        assert_eq!(state.kind, DeviceKind::Headset);
+        assert_eq!(state.via, Via::Receiver);
+        assert_eq!(state.level, Some(Level::Percent(74)));
+        assert_eq!(state.charge, Charge::Discharging);
+        assert_eq!(state.presence, Presence::Online);
+        assert_eq!(state.source, Source::Query);
+        assert!(state.reports_changes);
+
+        let out = hub.handle(
+            HubInput::Report {
+                collection: RX,
+                origin: ReportOrigin::Input,
+                bytes: vec![0x64, 0x00, 100, 16, 5],
+            },
+            5_000,
+        );
+        assert_eq!(out, [HubOutput::StateChanged]);
+        let state = &hub.snapshot()[0];
+        assert_eq!(state.via, Via::Usb);
+        assert_eq!(state.level, Some(Level::Percent(74)));
+        assert_eq!(state.charge, Charge::Charging);
+        assert_eq!(state.source, Source::Push);
+
+        let out = hub.handle(
+            HubInput::Report {
+                collection: RX,
+                origin: ReportOrigin::Input,
+                bytes: vec![0x64, 0x00, 100, 177, 4],
+            },
+            6_000,
+        );
+        assert_eq!(out, [HubOutput::StateChanged]);
+        let state = &hub.snapshot()[0];
+        assert_eq!(state.level, Some(Level::Percent(100)));
+        assert_eq!(state.charge, Charge::Full);
+
+        let out = hub.handle(
+            HubInput::Report {
+                collection: RX,
+                origin: ReportOrigin::Input,
+                bytes: vec![0x64, 0x00, 0, 51, 0],
+            },
+            7_000,
+        );
+        assert_eq!(out, [HubOutput::StateChanged]);
+        let state = &hub.snapshot()[0];
+        assert_eq!(state.presence, Presence::Offline);
+        assert_eq!(state.level, Some(Level::Percent(100)));
+        assert_eq!(hub.next_deadline(), None);
+
+        assert_eq!(
+            hub.handle(HubInput::RefreshNow, 10_000),
+            [HubOutput::Send {
+                collection: RX,
+                kind: ReportKind::Output,
+                bytes: expected_req,
+                deadline: None,
+                set_id: None,
+            }]
+        );
+    }
+}
+
+#[test]
+fn corsair_void_rejects_wrong_collections_and_malformed_frames() {
+    let mut hub = hub();
+    let mut wrong_iface = corsair_void_group(0x0A55, 3);
+    wrong_iface.collections[1].interface = Some(0);
+    assert!(hub.select_group(&wrong_iface, |_, _| None).is_none());
+
+    let mut short_in = corsair_void_group(0x0A55, 3);
+    short_in.collections[1].input_len = 4;
+    assert!(hub.select_group(&short_in, |_, _| None).is_none());
+
+    hub.handle(HubInput::GroupArrived(corsair_void_group(0x0A55, 3)), 0);
+    for bad in [
+        vec![0x64, 0, 50, 51, 0],
+        vec![0x64, 0, 101, 177, 1],
+        vec![0x64, 0, 50, 38, 1],
+        vec![0x66, 0, 50, 177, 1],
+        vec![0x64, 0, 50, 177],
+    ] {
+        assert!(
+            hub.handle(
+                HubInput::Report {
+                    collection: RX,
+                    origin: ReportOrigin::Input,
+                    bytes: bad,
+                },
+                50,
+            )
+            .is_empty()
+        );
+    }
+    assert!(hub.snapshot().is_empty());
+}

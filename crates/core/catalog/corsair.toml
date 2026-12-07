@@ -1,0 +1,19 @@
+[[device]]
+name = "Corsair Void Wireless family"
+vid = 0x1B1C
+pids = [0x0A14, 0x0A16, 0x0A1A, 0x0A2B, 0x0A51, 0x0A55, 0x0A75, 0x1B23, 0x1B27]
+kind = "headset"
+engine = "corsair-void"
+status = "source-verified"
+source = "Linux drivers/hid/hid-corsair-void.c:8-46,488-503,709-781,789-835 (4dd10fb); Sapd/HeadsetControl lib/devices/corsair_void_rich.hpp:52-80,101-106 (bb13411); OpenLinkHub src/devices/voidelitedongle/voidelitedongle.go:321,387-401 (160ca93)"
+send = { usage_page = 0xFFC5, usage = 1, interface = 3 }
+
+[[device]]
+name = "Corsair HS70 Wireless family"
+vid = 0x1B1C
+pids = [0x0A38, 0x0A4F]
+kind = "headset"
+engine = "corsair-void"
+status = "source-verified"
+source = "Sapd/HeadsetControl lib/devices/corsair_void_rich.hpp:52-80,101-106 (bb13411) and src/devices/corsair_void.c:13-30 (3.0.0): 0x0A38 HS70 Wireless, 0x0A4F HS70 Pro Wireless, FFC5:0001 interface 3, 0xC9 0x64 / 0x64 report"
+send = { usage_page = 0xFFC5, usage = 1, interface = 3 }
