@@ -260,8 +260,6 @@ fn builtin_logitech_headsets_resolve_with_source_verified_metadata() {
         (0x0AB5, "G733 LIGHTSPEED Wireless Gaming Headset"),
         (0x0AFE, "G733 LIGHTSPEED Wireless Gaming Headset"),
         (0x0B1F, "G733 LIGHTSPEED Wireless Gaming Headset"),
-        (0x0AFB, "Logitech G PRO Series"),
-        (0x0AFC, "Logitech G PRO Series"),
     ] {
         let entry = cat
             .devices()
@@ -277,6 +275,7 @@ fn builtin_logitech_headsets_resolve_with_source_verified_metadata() {
 #[test]
 fn builtin_headset_curves_apply_via_catalog_replay() {
     for (pid, name, mv, want_pct) in [
+        (0x0A5Bu16, "G933 Artemis Spectrum", 3850u16, 60u8),
         (0x0A66u16, "G533 Wireless Gaming Headset", 3850u16, 50u8),
         (
             0x0AC4u16,
@@ -284,7 +283,6 @@ fn builtin_headset_curves_apply_via_catalog_replay() {
             3817u16,
             50u8,
         ),
-        (0x0AFBu16, "Logitech G PRO Series", 3830u16, 50u8),
     ] {
         let [hi, lo] = mv.to_be_bytes();
         let transcript = format!(

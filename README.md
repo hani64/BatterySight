@@ -37,7 +37,7 @@
 | Brand | Devices | Status |
 |---|---|---|
 | Logitech | PRO X Wireless headset, PRO X Superlight | Tested |
-| Logitech | Other wireless mice, keyboards and headsets on Logitech's protocol | Untested |
+| Logitech | G933, G935, G533, G535, G733 headsets, and other wireless mice, keyboards and headsets on Logitech's protocol | Untested |
 | Any brand | Bluetooth devices that Windows shows a battery level for | Tested |
 | Microsoft | Xbox controllers on a USB cable | Tested |
 | Microsoft | Xbox controllers on the Xbox Wireless Adapter | Untested |
@@ -60,6 +60,7 @@
 | Xbox controllers | Xbox Wireless Adapter | As on a cable; untested |
 | Logitech PRO X Wireless (tested) | USB dongle, 046D:0ABA | Device reports, plus the checks under [How it reads batteries](#how-it-reads-batteries) |
 | Logitech PRO X Superlight (tested) | LIGHTSPEED receiver, 046D:C547 | Device reports |
+| Logitech G933, G935, G533, G535, G733 Wireless | USB dongle, 046D: 0A5B, 0A87, 0A66, 0AC4, 0AB5, 0AFE, 0B1F | Device reports (model-specific voltage curves) |
 | Other Logitech HID++ devices | Logitech receivers and USB, 046D | Device reports |
 | SteelSeries Arctis Nova 7 family, incl. Gen 2 | Dongle, 1038: 2202, 2206, 220A, 223A, 227A, 22A4, 227E, 2258, 229E, 22AD, 22A1, 22A5, 22A7, 22A9, 2298, 22AB | Headset reports; asked 1.5 s after the dongle is found, on resume, "Refresh now", once on relink |
 | SteelSeries Arctis Nova 5, 5X | Dongle, 1038: 2232, 2253, 2264 | As Nova 7 |

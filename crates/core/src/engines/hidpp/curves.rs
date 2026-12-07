@@ -10,8 +10,6 @@ pub enum VoltageCurve {
 
     HeadsetControlG535,
 
-    HeadsetControlGPro,
-
     ProXWirelessGhub,
 }
 
@@ -58,15 +56,6 @@ const HEADSETCONTROL_G535: &[(u16, u8)] = &[
     (3730, 20),
     (3664, 5),
     (3310, 0),
-];
-
-const HEADSETCONTROL_GPRO: &[(u16, u8)] = &[
-    (4150, 100),
-    (3830, 50),
-    (3780, 30),
-    (3740, 20),
-    (3670, 5),
-    (3320, 0),
 ];
 
 const PRO_X_WIRELESS_GHUB: &[(u16, u8)] = &[
@@ -487,7 +476,6 @@ impl VoltageCurve {
             Self::HeadsetControlG633 => HEADSETCONTROL_G633,
             Self::HeadsetControlG533 => HEADSETCONTROL_G533,
             Self::HeadsetControlG535 => HEADSETCONTROL_G535,
-            Self::HeadsetControlGPro => HEADSETCONTROL_GPRO,
             Self::ProXWirelessGhub => PRO_X_WIRELESS_GHUB,
         }
     }
@@ -498,8 +486,7 @@ impl VoltageCurve {
             Self::SolaarLiIon
             | Self::HeadsetControlG633
             | Self::HeadsetControlG533
-            | Self::HeadsetControlG535
-            | Self::HeadsetControlGPro => None,
+            | Self::HeadsetControlG535 => None,
         }
     }
 }
@@ -527,7 +514,6 @@ pub fn curve_by_name(name: &str) -> Option<VoltageCurve> {
         "headsetcontrol-g633" => Some(VoltageCurve::HeadsetControlG633),
         "headsetcontrol-g533" => Some(VoltageCurve::HeadsetControlG533),
         "headsetcontrol-g535" => Some(VoltageCurve::HeadsetControlG535),
-        "headsetcontrol-gpro" => Some(VoltageCurve::HeadsetControlGPro),
         _ => None,
     }
 }
@@ -896,7 +882,12 @@ mod tests {
 
     #[test]
     fn curves_without_charging_table_keep_discharge_curve_while_charging() {
-        for curve in [VoltageCurve::HeadsetControlG633, VoltageCurve::SolaarLiIon] {
+        for curve in [
+            VoltageCurve::HeadsetControlG633,
+            VoltageCurve::HeadsetControlG533,
+            VoltageCurve::HeadsetControlG535,
+            VoltageCurve::SolaarLiIon,
+        ] {
             for charge in [Charge::Charging, Charge::Full] {
                 assert_eq!(
                     track(curve, &[(4000, charge)]),
@@ -925,10 +916,6 @@ mod tests {
             curve_by_name("headsetcontrol-g535"),
             Some(VoltageCurve::HeadsetControlG535)
         );
-        assert_eq!(
-            curve_by_name("headsetcontrol-gpro"),
-            Some(VoltageCurve::HeadsetControlGPro)
-        );
         assert_eq!(curve_by_name("nonexistent"), None);
         check(
             VoltageCurve::HeadsetControlG533,
@@ -937,10 +924,6 @@ mod tests {
         check(
             VoltageCurve::HeadsetControlG535,
             &[(4175, 100), (3817, 50), (3310, 0)],
-        );
-        check(
-            VoltageCurve::HeadsetControlGPro,
-            &[(4150, 100), (3830, 50), (3320, 0)],
         );
     }
 }
