@@ -21,6 +21,17 @@ pub enum EngineKind {
     Evision1a,
     #[serde(rename = "steelseries-mouse")]
     SteelseriesMouse,
+    #[serde(rename = "hyperx-legacy")]
+    HyperxLegacy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HyperxLegacyReport {
+    #[serde(rename = "hp-06ffbb")]
+    Hp06ffbb,
+    Ngenuity2Receiver,
+    Ngenuity2Cable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -177,6 +188,7 @@ pub struct DeviceEntry {
     pub sony: Option<SonyHeadsetReport>,
     pub evision: Option<EvisionConfig>,
     pub steelseries_mouse: Option<SteelseriesMouseReport>,
+    pub hyperx_legacy: Option<HyperxLegacyReport>,
     pub quirks: Quirks,
 }
 
@@ -250,6 +262,7 @@ struct RawDevice {
     sony: Option<SonyHeadsetReport>,
     evision: Option<EvisionConfig>,
     steelseries_mouse: Option<SteelseriesMouseReport>,
+    hyperx_legacy: Option<HyperxLegacyReport>,
     #[serde(default)]
     quirks: Quirks,
 }
@@ -274,6 +287,7 @@ const BUILTIN_FILES: &[&str] = &[
     include_str!("../catalog/sony.toml"),
     include_str!("../catalog/evision.toml"),
     include_str!("../catalog/steelseries_mice.toml"),
+    include_str!("../catalog/hyperx_legacy.toml"),
 ];
 
 impl Catalog {
@@ -330,6 +344,7 @@ impl Catalog {
                     sony: d.sony,
                     evision: d.evision,
                     steelseries_mouse: d.steelseries_mouse,
+                    hyperx_legacy: d.hyperx_legacy,
                     quirks: d.quirks,
                 })
             })
@@ -855,6 +870,35 @@ source = "test"
                     assert!(d.compx17.is_none(), "{} has compx17 config", d.name);
                     assert!(d.sony.is_none(), "{} has sony config", d.name);
                     assert!(d.evision.is_none(), "{} has evision config", d.name);
+                    assert!(
+                        d.hyperx_legacy.is_none(),
+                        "{} has hyperx_legacy config",
+                        d.name
+                    );
+                }
+                EngineKind::HyperxLegacy => {
+                    assert!(
+                        d.hyperx_legacy.is_some(),
+                        "{} missing hyperx_legacy config",
+                        d.name
+                    );
+                    assert!(d.send.is_some(), "{} missing send selector", d.name);
+                    assert!(
+                        d.receive.is_none(),
+                        "{} must not define receive selector",
+                        d.name
+                    );
+                    assert!(d.rapoo.is_none(), "{} has rapoo config", d.name);
+                    assert!(d.steelseries.is_none(), "{} has steelseries config", d.name);
+                    assert!(d.hyperx.is_none(), "{} has hyperx config", d.name);
+                    assert!(d.compx17.is_none(), "{} has compx17 config", d.name);
+                    assert!(d.sony.is_none(), "{} has sony config", d.name);
+                    assert!(d.evision.is_none(), "{} has evision config", d.name);
+                    assert!(
+                        d.steelseries_mouse.is_none(),
+                        "{} has steelseries_mouse config",
+                        d.name
+                    );
                 }
             }
         }
