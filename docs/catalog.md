@@ -12,7 +12,7 @@ Each `[[device]]` row declares:
   - `pids`: Direct USB product IDs (the device itself on cable, or a dedicated single-device dongle/base station).
   - `wpids`: Wireless product IDs reported by a receiver for a paired slot; a receiver's own USB PID never identifies paired devices.
 - `kind`: `mouse`, `keyboard`, `headset`, `speaker`, `controller`, or `other`.
-- `engine`: Protocol engine (`hidpp`, `steelseries`, `hyperx`, `rapoo`, `sonix`, `corsair-void`).
+- `engine`: Protocol engine (`hidpp`, `steelseries`, `hyperx`, `rapoo`, `sonix`, `corsair-void`, `compx17`).
 - `status`: `hardware-tested`, `source-verified`, or `community-tested`. `generic` is rejected in catalog files (`parse_status`) because it is runtime-only for uncataloged family matches.
 - `source`: Mandatory non-empty verification evidence (`CatalogError::EmptySource`).
 - `receive` / `send`: Optional `CollectionSelector` tables (`usage_page`, `usage`, `interface`, `input_len`, `output_len`, `feature_len`, `product`). All specified fields must match the same HID top-level collection. `product` is an ASCII case-insensitive substring of the OS-cached PnP product name (never a HID string request).
@@ -21,6 +21,7 @@ Each `[[device]]` row declares:
   - `rapoo`: `RapooConfig` input status format (`RapooReport`) and optional known wired PID (`wired_pid`).
   - `steelseries`: `SteelseriesReport` layout, battery scale, and report ID.
   - `hyperx`: `HyperxReport` exact control report format.
+  - `compx17`: `Compx17Config` optional `wired_pids` list distinguishing USB cable PIDs (`Via::Usb`) from wireless receiver PIDs (`Via::Receiver`).
 
 `[[family]]` entries grant engine coverage for all devices of a vendor (`vid`) without a specific `[[device]]` entry (currently Logitech HID++ only). Unit tests (`builtin_catalog_parses_and_resolves_owner_devices`, `builtin_catalog_invariants_hold`) validate that every `quirks.voltage_curve` resolves via `curves::curve_by_name`, every engine entry supplies its required config and `send`/`receive` selectors (without unrelated engine configs or Generic Desktop mouse/keyboard selectors), and every `community-tested` entry links to a report URL.
 
@@ -65,3 +66,7 @@ Each `[[device]]` row declares:
 ### Corsair (`crates/core/catalog/corsair.toml`)
 
 - Legacy Void / Void Pro / Void Elite Wireless and HS70 / HS70 Pro Wireless dongles (`0x1B1C`, `engine = "corsair-void"`), selecting vendor collection `FFC5:0001` on interface 3 (`send` carries both `[0xC9, 0x64]` output probes and `0x64` input pushes).
+
+### Compx 17-byte (`crates/core/catalog/compx.toml`)
+
+- Compx/Kysona 17-byte wireless gaming mice (`engine = "compx17"`), selecting `interface = 1`, `FF02:0002`, 17-byte input/output report `0x08` across Pulsar (`3554` and `3710`), Kysona (`3554`), VXE/ATK (`3554`, `373B`), LAMZU (`3554`), Hitscan (`3770`), Redragon (`3554`), Scyrox (`3554`), and Cougar (`3554`).
