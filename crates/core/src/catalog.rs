@@ -23,6 +23,16 @@ pub enum EngineKind {
     SteelseriesMouse,
     #[serde(rename = "hyperx-legacy")]
     HyperxLegacy,
+    #[serde(rename = "corsair-bragi")]
+    CorsairBragi,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CorsairBragiMode {
+    ReceiverSlot1,
+    CableDirect,
+    CableSlot1,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -189,6 +199,7 @@ pub struct DeviceEntry {
     pub evision: Option<EvisionConfig>,
     pub steelseries_mouse: Option<SteelseriesMouseReport>,
     pub hyperx_legacy: Option<HyperxLegacyReport>,
+    pub corsair_bragi: Option<CorsairBragiMode>,
     pub quirks: Quirks,
 }
 
@@ -263,6 +274,7 @@ struct RawDevice {
     evision: Option<EvisionConfig>,
     steelseries_mouse: Option<SteelseriesMouseReport>,
     hyperx_legacy: Option<HyperxLegacyReport>,
+    corsair_bragi: Option<CorsairBragiMode>,
     #[serde(default)]
     quirks: Quirks,
 }
@@ -288,6 +300,7 @@ const BUILTIN_FILES: &[&str] = &[
     include_str!("../catalog/evision.toml"),
     include_str!("../catalog/steelseries_mice.toml"),
     include_str!("../catalog/hyperx_legacy.toml"),
+    include_str!("../catalog/corsair_bragi.toml"),
 ];
 
 impl Catalog {
@@ -345,6 +358,7 @@ impl Catalog {
                     evision: d.evision,
                     steelseries_mouse: d.steelseries_mouse,
                     hyperx_legacy: d.hyperx_legacy,
+                    corsair_bragi: d.corsair_bragi,
                     quirks: d.quirks,
                 })
             })
@@ -897,6 +911,40 @@ source = "test"
                     assert!(
                         d.steelseries_mouse.is_none(),
                         "{} has steelseries_mouse config",
+                        d.name
+                    );
+                    assert!(
+                        d.corsair_bragi.is_none(),
+                        "{} has corsair_bragi config",
+                        d.name
+                    );
+                }
+                EngineKind::CorsairBragi => {
+                    assert!(
+                        d.corsair_bragi.is_some(),
+                        "{} missing corsair_bragi config",
+                        d.name
+                    );
+                    assert!(d.send.is_some(), "{} missing send selector", d.name);
+                    assert!(
+                        d.receive.is_none(),
+                        "{} must not define receive selector",
+                        d.name
+                    );
+                    assert!(d.rapoo.is_none(), "{} has rapoo config", d.name);
+                    assert!(d.steelseries.is_none(), "{} has steelseries config", d.name);
+                    assert!(d.hyperx.is_none(), "{} has hyperx config", d.name);
+                    assert!(d.compx17.is_none(), "{} has compx17 config", d.name);
+                    assert!(d.sony.is_none(), "{} has sony config", d.name);
+                    assert!(d.evision.is_none(), "{} has evision config", d.name);
+                    assert!(
+                        d.steelseries_mouse.is_none(),
+                        "{} has steelseries_mouse config",
+                        d.name
+                    );
+                    assert!(
+                        d.hyperx_legacy.is_none(),
+                        "{} has hyperx_legacy config",
                         d.name
                     );
                 }

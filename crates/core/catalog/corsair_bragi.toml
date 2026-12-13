@@ -1,0 +1,116 @@
+[[device]]
+name = "Corsair Virtuoso RGB Wireless XT"
+vid = 0x1B1C
+pids = [0x0A64]
+kind = "headset"
+engine = "corsair-bragi"
+corsair_bragi = "receiver-slot1"
+status = "source-verified"
+source = "HeadsetControl lib/devices/corsair_virtuoso_xt.hpp:18-139,394-432"
+send = { usage_page = 0xFF42, usage = 0x0001, interface = 3 }
+quirks = { query_wakes = true }
+
+[[device]]
+name = "Corsair Virtuoso RGB Wireless XT"
+vid = 0x1B1C
+pids = [0x0A62]
+kind = "headset"
+engine = "corsair-bragi"
+corsair_bragi = "cable-direct"
+status = "source-verified"
+source = "HeadsetControl lib/devices/corsair_virtuoso_xt.hpp:58-70,97-139"
+send = { usage_page = 0xFF42, usage = 0x0001, interface = 3 }
+
+[[device]]
+name = "Corsair Virtuoso RGB Wireless SE"
+vid = 0x1B1C
+pids = [0x0A3E]
+kind = "headset"
+engine = "corsair-bragi"
+corsair_bragi = "receiver-slot1"
+status = "source-verified"
+source = "HeadsetControl lib/devices/corsair_virtuoso_xt.hpp:104-139,284-291,394-432"
+send = { usage_page = 0xFF42, usage = 0x0001, interface = 3 }
+quirks = { query_wakes = true }
+
+[[device]]
+name = "Corsair Virtuoso RGB Wireless SE"
+vid = 0x1B1C
+pids = [0x0A3D]
+kind = "headset"
+engine = "corsair-bragi"
+corsair_bragi = "cable-slot1"
+status = "source-verified"
+source = "HeadsetControl lib/devices/corsair_virtuoso_xt.hpp:284-291,394-432"
+send = { usage_page = 0xFF42, usage = 0x0001, interface = 3 }
+
+[[device]]
+name = "Corsair Virtuoso RGB Wireless SE (Slipstream)"
+vid = 0x1B1C
+pids = [0x0A40]
+kind = "headset"
+engine = "corsair-bragi"
+corsair_bragi = "receiver-slot1"
+status = "source-verified"
+source = "HaloBattery providers/corsair.py:1-26,335; HaloBattery issue #204"
+send = { usage_page = 0xFF42, usage = 0x0001, interface = 3 }
+quirks = { query_wakes = true }
+
+[[device]]
+name = "Corsair HS80 RGB Wireless"
+vid = 0x1B1C
+pids = [0x0A6B]
+kind = "headset"
+engine = "corsair-bragi"
+corsair_bragi = "receiver-slot1"
+status = "source-verified"
+source = "HS80_Control docs/PROTOCOL.md:9-16,38-90; HaloBattery docs/protocols.md:26-28"
+send = { usage_page = 0xFF42, usage = 0x0001, interface = 3 }
+quirks = { query_wakes = true }
+
+[[device]]
+name = "Corsair HS80 RGB Wireless"
+vid = 0x1B1C
+pids = [0x0A69]
+kind = "headset"
+engine = "corsair-bragi"
+corsair_bragi = "cable-direct"
+status = "source-verified"
+source = "HS80_Control docs/PROTOCOL.md:9-16,38-70,136-138; HaloBattery docs/protocols.md:26-28"
+send = { usage_page = 0xFF42, usage = 0x0001, interface = 3 }
+
+[[device]]
+name = "Corsair Void Wireless V2"
+vid = 0x1B1C
+pids = [0x2A08]
+kind = "headset"
+engine = "corsair-bragi"
+corsair_bragi = "receiver-slot1"
+status = "source-verified"
+source = "HeadsetControl lib/devices/corsair_void_v2w.hpp:31-56,93-121; HaloBattery providers/corsair.py:9-24; OpenLinkHub src/devices/voidV2dongle/voidV2dongle.go:395-466"
+send = { usage_page = 0xFF42, usage = 0x0001, interface = 4 }
+quirks = { query_wakes = true }
+
+[[device]]
+name = "Corsair Virtuoso MAX Wireless"
+vid = 0x1B1C
+pids = [0x2A02]
+kind = "headset"
+engine = "corsair-bragi"
+corsair_bragi = "receiver-slot1"
+status = "source-verified"
+source = "HeadsetControl lib/devices/corsair_void_v2w.hpp:31-56; OpenLinkHub src/devices/devices.go:917-937"
+send = { usage_page = 0xFF42, usage = 0x0001, interface = 4 }
+quirks = { query_wakes = true }
+
+[[device]]
+name = "Corsair HS80 MAX Wireless"
+vid = 0x1B1C
+pids = [0x0A97]
+kind = "headset"
+engine = "corsair-bragi"
+corsair_bragi = "receiver-slot1"
+status = "source-verified"
+source = "HeadsetControl lib/devices/corsair_void_v2w.hpp:31-56; OpenLinkHub src/devices/devices.go:917-937"
+send = { usage_page = 0xFF42, usage = 0x0001, interface = 4 }
+quirks = { query_wakes = true }
