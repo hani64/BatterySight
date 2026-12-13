@@ -115,6 +115,13 @@
 - Models without an interface 4 event collection (Aerox 3 Gen 2, Aerox 5/9, Prime / Prime Mini, and wired cable PIDs) set `awake_signal = false`, `min_query_gap_ms = 0`, and `group_one_shots() == true`, querying `00 D2` / `00 92` only on `Arrival`, `Resume`, and `RefreshNow` (zero periodic polling; `40 FF` marks `Presence::Asleep`).
 - Step models (`StepsReceiver`, `StepsCable`) decode `D2`/`92` replies where bit 7 is charging and bits `0..=6` must be in `1..=21` (`(step - 1) * 5%`), rejecting `0` (−5% bug), `> 21` (630% bug), and `0xFF` NACKs. Gen 2 (`Gen2Receiver`, `Gen2Cable`) decodes `<status 0..=2> <percent 0..=100> 00` and rejects `0xFF` unmeasured frames.
 
+## HyperX HP `06 FF BB` Headsets and NGENUITY2 Legacy Mice
+
+`crates/core/src/engines/hyperx_legacy.rs` implements `HyperxLegacyEngine` (`engine = "hyperx-legacy"`) for two vendor-collection HyperX families:
+
+- **HP `06 FF BB` headsets (`hyperx_legacy = "hp-06ffbb"`, Cloud II Wireless HP `03F0:0696/018B`, Cloud Stinger 2 Wireless `03F0:0D93`)**: Uses `FF90:0303` (interface 0 for Cloud II Wireless HP, interface 3 for Cloud Stinger 2 Wireless; 52-byte output, >= 20-byte input, report ID `0x06`). Strictly allowlists only `06 FF BB 03` (charging) and `06 FF BB 02` (battery + big-endian mV), never sending `06 FF BB 01` (which unmutes the mic / resets state) or `06 FF BB 22` (sets auto-off). Treats `0%` with `0 mV` as `Presence::Offline` (never `0%` Online), suppresses `03` presence flips while offline, supports `RefreshNow`/`Resume` recovery via `group_one_shots() == true`, and queries during audible audio with a 5-minute `MIN_QUERY_GAP_MS`.
+- **NGENUITY2 legacy mice (`hyperx_legacy = "ngenuity2-receiver"` / `"ngenuity2-cable"`, Pulsefire Dart `0951:16E1/16E2`, Pulsefire Haste Wireless `03F0:028E/048E`)**: Uses `FF00:0001` interface 2 (and `FF13:0001` interface 1 for Pulsefire Dart on USB cable `0951:16E2`, 65-byte unnumbered reports including leading report ID `0x00`). Strictly allowlists `00 46` (receiver connection check) and `00 51` (battery heartbeat), never sending `DE FF` flash save or `D0`/`D1`/`D2` settings/LED writes. Receiver probes `00 46` first (`0` marks asleep without sending `00 51` and suppresses resume/refresh probes and late `00 51` replies until `FF 03` reports awake), sets `awake_signal = false` / `min_query_gap_ms = 0`, rejects malformed `51 00 02 ...` replies and `0`/`0xFF` sentinel levels, and handles unsolicited `FF 03` wake/sleep pushes.
+
 ## System Path Parsing
 
 `crates/win/src/system/mod.rs` classifies HID device paths purely from Configuration Manager path strings without opening any device:
