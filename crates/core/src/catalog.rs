@@ -19,6 +19,17 @@ pub enum EngineKind {
     #[serde(rename = "sony-headset")]
     SonyHeadset,
     Evision1a,
+    #[serde(rename = "steelseries-mouse")]
+    SteelseriesMouse,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SteelseriesMouseReport {
+    StepsReceiver,
+    StepsCable,
+    Gen2Receiver,
+    Gen2Cable,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -165,6 +176,7 @@ pub struct DeviceEntry {
     pub compx17: Option<Compx17Config>,
     pub sony: Option<SonyHeadsetReport>,
     pub evision: Option<EvisionConfig>,
+    pub steelseries_mouse: Option<SteelseriesMouseReport>,
     pub quirks: Quirks,
 }
 
@@ -237,6 +249,7 @@ struct RawDevice {
     compx17: Option<Compx17Config>,
     sony: Option<SonyHeadsetReport>,
     evision: Option<EvisionConfig>,
+    steelseries_mouse: Option<SteelseriesMouseReport>,
     #[serde(default)]
     quirks: Quirks,
 }
@@ -260,6 +273,7 @@ const BUILTIN_FILES: &[&str] = &[
     include_str!("../catalog/compx.toml"),
     include_str!("../catalog/sony.toml"),
     include_str!("../catalog/evision.toml"),
+    include_str!("../catalog/steelseries_mice.toml"),
 ];
 
 impl Catalog {
@@ -315,6 +329,7 @@ impl Catalog {
                     compx17: d.compx17,
                     sony: d.sony,
                     evision: d.evision,
+                    steelseries_mouse: d.steelseries_mouse,
                     quirks: d.quirks,
                 })
             })
@@ -821,6 +836,25 @@ source = "test"
                     assert!(d.hyperx.is_none(), "{} has hyperx config", d.name);
                     assert!(d.compx17.is_none(), "{} has compx17 config", d.name);
                     assert!(d.sony.is_none(), "{} has sony config", d.name);
+                    assert!(
+                        d.steelseries_mouse.is_none(),
+                        "{} has steelseries_mouse config",
+                        d.name
+                    );
+                }
+                EngineKind::SteelseriesMouse => {
+                    assert!(
+                        d.steelseries_mouse.is_some(),
+                        "{} missing steelseries_mouse config",
+                        d.name
+                    );
+                    assert!(d.send.is_some(), "{} missing send selector", d.name);
+                    assert!(d.rapoo.is_none(), "{} has rapoo config", d.name);
+                    assert!(d.steelseries.is_none(), "{} has steelseries config", d.name);
+                    assert!(d.hyperx.is_none(), "{} has hyperx config", d.name);
+                    assert!(d.compx17.is_none(), "{} has compx17 config", d.name);
+                    assert!(d.sony.is_none(), "{} has sony config", d.name);
+                    assert!(d.evision.is_none(), "{} has evision config", d.name);
                 }
             }
         }
