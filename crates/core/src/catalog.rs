@@ -18,6 +18,22 @@ pub enum EngineKind {
     Compx17,
     #[serde(rename = "sony-headset")]
     SonyHeadset,
+    Evision1a,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvisionConfig {
+    pub form: EvisionForm,
+    #[serde(default)]
+    pub wired_pids: Vec<u16>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EvisionForm {
+    Vgn,
+    Atk,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -148,6 +164,7 @@ pub struct DeviceEntry {
     pub hyperx: Option<HyperxReport>,
     pub compx17: Option<Compx17Config>,
     pub sony: Option<SonyHeadsetReport>,
+    pub evision: Option<EvisionConfig>,
     pub quirks: Quirks,
 }
 
@@ -219,6 +236,7 @@ struct RawDevice {
     hyperx: Option<HyperxReport>,
     compx17: Option<Compx17Config>,
     sony: Option<SonyHeadsetReport>,
+    evision: Option<EvisionConfig>,
     #[serde(default)]
     quirks: Quirks,
 }
@@ -241,6 +259,7 @@ const BUILTIN_FILES: &[&str] = &[
     include_str!("../catalog/corsair.toml"),
     include_str!("../catalog/compx.toml"),
     include_str!("../catalog/sony.toml"),
+    include_str!("../catalog/evision.toml"),
 ];
 
 impl Catalog {
@@ -295,6 +314,7 @@ impl Catalog {
                     hyperx: d.hyperx,
                     compx17: d.compx17,
                     sony: d.sony,
+                    evision: d.evision,
                     quirks: d.quirks,
                 })
             })
@@ -752,6 +772,7 @@ source = "test"
                     assert!(d.steelseries.is_none(), "{} has steelseries config", d.name);
                     assert!(d.hyperx.is_none(), "{} has hyperx config", d.name);
                     assert!(d.compx17.is_none(), "{} has compx17 config", d.name);
+                    assert!(d.evision.is_none(), "{} has evision config", d.name);
                 }
                 EngineKind::Compx17 => {
                     assert!(d.send.is_some(), "{} missing send selector", d.name);
@@ -785,6 +806,21 @@ source = "test"
                     assert!(d.steelseries.is_none(), "{} has steelseries config", d.name);
                     assert!(d.hyperx.is_none(), "{} has hyperx config", d.name);
                     assert!(d.compx17.is_none(), "{} has compx17 config", d.name);
+                    assert!(d.evision.is_none(), "{} has evision config", d.name);
+                }
+                EngineKind::Evision1a => {
+                    assert!(d.evision.is_some(), "{} missing evision config", d.name);
+                    assert!(d.send.is_some(), "{} missing send selector", d.name);
+                    assert!(
+                        d.receive.is_none(),
+                        "{} must not define receive selector",
+                        d.name
+                    );
+                    assert!(d.rapoo.is_none(), "{} has rapoo config", d.name);
+                    assert!(d.steelseries.is_none(), "{} has steelseries config", d.name);
+                    assert!(d.hyperx.is_none(), "{} has hyperx config", d.name);
+                    assert!(d.compx17.is_none(), "{} has compx17 config", d.name);
+                    assert!(d.sony.is_none(), "{} has sony config", d.name);
                 }
             }
         }
