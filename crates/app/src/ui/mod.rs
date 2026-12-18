@@ -584,12 +584,16 @@ impl Ui {
             }
             WM_APP_CHECK_WIDGET => {
                 if let Surface::Widgets(w) = &self.surface {
-                    if take_debug_no_anchor() || w.missing() {
+                    if wp.0 != 0 {
+                        if w.has_widget_id(wp.0) && w.missing() {
+                            self.fall_back_to_tray(TrayReason::NoAnchor);
+                        }
+                    } else if take_debug_no_anchor() || w.missing() {
                         self.fall_back_to_tray(TrayReason::NoAnchor);
                     } else {
                         self.self_retry = None;
                     }
-                } else {
+                } else if wp.0 == 0 {
                     self.retry_widget(false, false);
                 }
             }
@@ -806,10 +810,8 @@ impl Ui {
     fn fall_back_to_tray(&mut self, reason: TrayReason) {
         self.tray_reason = Some(reason);
         self.sync_watchdog_attempts();
-        watchdog::arm(false);
 
         unsafe {
-            let _ = KillTimer(Some(self.host), HEARTBEAT_TIMER);
             let _ = KillTimer(Some(self.host), WIDGET_CHECK_TIMER);
         }
 
@@ -818,6 +820,11 @@ impl Ui {
         tray.show(&self.views, self.light);
 
         self.set_surface(Surface::Tray(tray));
+
+        watchdog::arm(false);
+        unsafe {
+            let _ = KillTimer(Some(self.host), HEARTBEAT_TIMER);
+        }
 
         fallback::trace(reason);
         self.schedule_self_retry();
@@ -1050,6 +1057,9 @@ impl Ui {
         let shown = self.shown_keys();
         let effective_side = self.effective_widget_side();
         let changed = menu::change(&mut self.settings, &command, &shown, effective_side);
+        if changed {
+            self.save();
+        }
         match command {
             MenuCommand::ShowAs(DisplayMode::Widget) => self.choose_widget(),
             MenuCommand::ShowAs(DisplayMode::Tray) => self.choose_tray(),
@@ -1088,9 +1098,6 @@ impl Ui {
             | MenuCommand::Refresh
             | MenuCommand::Exit
             | MenuCommand::CheckLatestUpdate => {}
-        }
-        if changed {
-            self.save();
         }
     }
 
