@@ -53,6 +53,7 @@ fn main() {
             settings.display == DisplayMode::Tray,
         ),
         watchdog_trips: ui::watchdog::parse_trips_arg(&args, tray_only, takeover),
+        watchdog_detail: ui::watchdog::parse_trip_detail_arg(&args),
         debug_stall: cfg!(debug_assertions) && has("--debug-stall-widget"),
         debug_no_anchor: cfg!(debug_assertions) && has("--debug-force-no-anchor"),
     };

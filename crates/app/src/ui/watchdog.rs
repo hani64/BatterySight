@@ -5,7 +5,6 @@ use std::thread;
 use std::time::Duration;
 
 use batterysight_core::time::Ms;
-use batterysight_win::trace::ui_line;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::ExitProcess;
@@ -94,6 +93,39 @@ pub fn set_trips(n: u8) {
 
 pub fn trips() -> u8 {
     TRIPS.load(Ordering::Relaxed)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TripDetail {
+    pub stale_ms: Ms,
+    pub fullscreen: bool,
+    pub explorer_ok: bool,
+}
+
+pub fn parse_trip_detail_arg(args: &[OsString]) -> Option<TripDetail> {
+    args.iter().find_map(|arg| {
+        let rest = arg.to_str()?.strip_prefix("--watchdog-detail=")?;
+        let mut parts = rest.split(',');
+        let stale_ms = parts.next()?.parse::<Ms>().ok()?;
+        let fullscreen = match parts.next()? {
+            "1" => true,
+            "0" => false,
+            _ => return None,
+        };
+        let explorer_ok = match parts.next()? {
+            "1" => true,
+            "0" => false,
+            _ => return None,
+        };
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(TripDetail {
+            stale_ms,
+            fullscreen,
+            explorer_ok,
+        })
+    })
 }
 
 pub fn parse_trips_arg(args: &[OsString], tray_only: bool, takeover: bool) -> u8 {
@@ -231,19 +263,19 @@ fn explorer_answers() -> bool {
 }
 
 fn trip(stale_ms: Ms, fullscreen: bool, explorer_ok: bool) -> ! {
-    ui_line(&format!(
-        "watchdog trip stale_ms={stale_ms} fullscreen={fullscreen} explorer_ok={explorer_ok}"
-    ));
     super::stop_store();
 
     super::notify::delete_on_trip(super::host(), explorer_answers);
     let next_trips = TRIPS.load(Ordering::Relaxed).saturating_add(1);
     if let Ok(exe) = std::env::current_exe() {
+        let fs = u8::from(fullscreen);
+        let exp = u8::from(explorer_ok);
         let _ = Command::new(exe)
             .args([
                 "--tray-only",
                 "--takeover",
                 &format!("--watchdog-trips={next_trips}"),
+                &format!("--watchdog-detail={stale_ms},{fs},{exp}"),
             ])
             .spawn();
     }
@@ -347,6 +379,32 @@ mod tests {
         assert_eq!(
             parse_trips_arg(&args(&["--tray-only", "--watchdog-trips=2"]), true, false),
             2
+        );
+    }
+
+    #[test]
+    fn parses_trip_detail_arg() {
+        let args = |xs: &[&str]| xs.iter().map(OsString::from).collect::<Vec<_>>();
+        assert_eq!(parse_trip_detail_arg(&args(&[])), None);
+        assert_eq!(
+            parse_trip_detail_arg(&args(&["--watchdog-detail=3200,1,0"])),
+            Some(TripDetail {
+                stale_ms: 3200,
+                fullscreen: true,
+                explorer_ok: false,
+            })
+        );
+        assert_eq!(
+            parse_trip_detail_arg(&args(&["--watchdog-detail=bad,1,0"])),
+            None
+        );
+        assert_eq!(
+            parse_trip_detail_arg(&args(&["--watchdog-detail=3200,2,0"])),
+            None
+        );
+        assert_eq!(
+            parse_trip_detail_arg(&args(&["--watchdog-detail=3200,1,0,extra"])),
+            None
         );
     }
 

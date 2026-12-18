@@ -59,6 +59,8 @@ pub struct Widgets {
 
     narrower: Option<Narrower>,
 
+    positioner: Option<Positioner>,
+
     monitors: MonitorChoice,
     side: WidgetSide,
     offset: u16,
@@ -125,6 +127,29 @@ struct Narrower {
     requests: Sender<(isize, i32, i32)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PositionCmd {
+    Hide(isize),
+    Show {
+        hwnd: isize,
+        left: i32,
+        width: i32,
+        height: i32,
+    },
+}
+
+impl PositionCmd {
+    fn hwnd(self) -> isize {
+        match self {
+            Self::Hide(hwnd) | Self::Show { hwnd, .. } => hwnd,
+        }
+    }
+}
+
+struct Positioner {
+    requests: Sender<PositionCmd>,
+}
+
 impl Widgets {
     pub fn new(
         views: &[DeviceView],
@@ -140,6 +165,7 @@ impl Widgets {
             hooked: Vec::new(),
             uia: None,
             narrower: None,
+            positioner: None,
             monitors: monitors.clone(),
             side,
             offset,
@@ -292,7 +318,14 @@ impl Widgets {
         let placements = resolve_placements(&inputs);
         for ((w, entry), placed) in self.widgets.iter_mut().zip(&prepared).zip(placements) {
             if let Some(b) = entry {
-                position(w, b.bar_rect, placed, b.painted, &mut self.narrower);
+                position(
+                    w,
+                    b.bar_rect,
+                    placed,
+                    b.painted,
+                    &mut self.narrower,
+                    &mut self.positioner,
+                );
             }
         }
         if ask_uia {
@@ -499,6 +532,7 @@ unsafe extern "system" fn on_win_event(
 }
 
 const TASKBAR_CLASSES: [&str; 2] = ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"];
+const WIDGET_CLASS_NAME: &str = "BatterySightWidget";
 const TRAY_NOTIFY_CLASS: &str = "TrayNotifyWnd";
 
 const FEEDS_CLASSES: [&str; 2] = ["ShellFeedsTaskbarViewWindow", "DynamicContent2"];
@@ -791,29 +825,15 @@ fn position(
     placed: Option<(i32, bool)>,
     p: Painted,
     narrower: &mut Option<Narrower>,
+    positioner: &mut Option<Positioner>,
 ) {
     let shown = style_visible(w.hwnd);
     let Some((screen_left, on_left)) = placed else {
-        if shown {
-            let _ = unsafe {
-                SetWindowPos(
-                    w.hwnd,
-                    None,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_HIDEWINDOW
-                        | SWP_NOMOVE
-                        | SWP_NOSIZE
-                        | SWP_NOZORDER
-                        | SWP_NOACTIVATE
-                        | SWP_ASYNCWINDOWPOS,
-                )
-            };
-        }
-        w.pos = None;
+        let had_pos = w.pos.take().is_some();
         w.on_left = false;
+        if shown || had_pos {
+            enqueue_position(positioner, PositionCmd::Hide(w.hwnd.0 as isize));
+        }
         restore_task_buttons(w);
         return;
     };
@@ -843,17 +863,90 @@ fn position(
     }
     w.pos = Some((left, p.size.cx));
 
-    let _ = unsafe {
-        SetWindowPos(
-            w.hwnd,
-            Some(HWND_TOP),
+    enqueue_position(
+        positioner,
+        PositionCmd::Show {
+            hwnd: w.hwnd.0 as isize,
             left,
-            0,
-            p.size.cx,
-            p.size.cy,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS,
-        )
-    };
+            width: p.size.cx,
+            height: p.size.cy,
+        },
+    );
+}
+
+fn enqueue_position(positioner: &mut Option<Positioner>, cmd: PositionCmd) {
+    if positioner.is_none() {
+        *positioner = spawn_positioner();
+    }
+    if let Some(p) = positioner
+        && p.requests.send(cmd).is_err()
+    {
+        *positioner = None;
+    }
+}
+
+fn spawn_positioner() -> Option<Positioner> {
+    let (requests, requested) = mpsc::channel();
+    thread::Builder::new()
+        .name("batterysight-positioner".into())
+        .spawn(move || positioner_thread(&requested))
+        .ok()?;
+    Some(Positioner { requests })
+}
+
+fn coalesce_positions(cmds: impl IntoIterator<Item = PositionCmd>) -> Vec<PositionCmd> {
+    let mut batch: Vec<PositionCmd> = Vec::new();
+    for cmd in cmds {
+        if let Some(existing) = batch.iter_mut().find(|c| c.hwnd() == cmd.hwnd()) {
+            *existing = cmd;
+        } else {
+            batch.push(cmd);
+        }
+    }
+    batch
+}
+
+fn positioner_thread(requests: &Receiver<PositionCmd>) {
+    while let Ok(first) = requests.recv() {
+        for cmd in coalesce_positions(std::iter::once(first).chain(requests.try_iter())) {
+            let hwnd = HWND(cmd.hwnd() as *mut c_void);
+            if !unsafe { IsWindow(Some(hwnd)) }.as_bool() || class_name(hwnd) != WIDGET_CLASS_NAME {
+                continue;
+            }
+            let _ = unsafe {
+                match cmd {
+                    PositionCmd::Hide(_) => SetWindowPos(
+                        hwnd,
+                        None,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_HIDEWINDOW
+                            | SWP_NOMOVE
+                            | SWP_NOSIZE
+                            | SWP_NOZORDER
+                            | SWP_NOACTIVATE
+                            | SWP_ASYNCWINDOWPOS,
+                    ),
+                    PositionCmd::Show {
+                        left,
+                        width,
+                        height,
+                        ..
+                    } => SetWindowPos(
+                        hwnd,
+                        Some(HWND_TOP),
+                        left,
+                        0,
+                        width,
+                        height,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS,
+                    ),
+                }
+            };
+        }
+    }
 }
 
 const MAX_Z_WALK: usize = 64;
@@ -2126,5 +2219,42 @@ mod tests {
             |cur| (cur < 4).then_some(cur + 1),
             |_| false,
         ));
+    }
+
+    #[test]
+    fn coalesce_positions_keeps_latest_command_per_hwnd() {
+        let cmds = [
+            PositionCmd::Show {
+                hwnd: 10,
+                left: 100,
+                width: 50,
+                height: 40,
+            },
+            PositionCmd::Show {
+                hwnd: 20,
+                left: 200,
+                width: 60,
+                height: 40,
+            },
+            PositionCmd::Hide(10),
+            PositionCmd::Show {
+                hwnd: 20,
+                left: 240,
+                width: 64,
+                height: 40,
+            },
+        ];
+        assert_eq!(
+            coalesce_positions(cmds),
+            vec![
+                PositionCmd::Hide(10),
+                PositionCmd::Show {
+                    hwnd: 20,
+                    left: 240,
+                    width: 64,
+                    height: 40,
+                },
+            ]
+        );
     }
 }
