@@ -309,6 +309,8 @@ const WM_APP_HOVER_END: u32 = WM_APP + 17;
 
 const WM_APP_TIPS: u32 = WM_APP + 18;
 
+pub(super) const WM_APP_PING: u32 = WM_APP + 19;
+
 const HEARTBEAT_TIMER: usize = 1;
 
 const WIDGET_CHECK_TIMER: usize = 2;
@@ -354,12 +356,15 @@ thread_local! {
 pub struct Options {
     pub tray: Option<TrayReason>,
 
+    pub watchdog_trips: u8,
+
     pub debug_stall: bool,
 
     pub debug_no_anchor: bool,
 }
 
 pub fn run(options: &Options, store: Store, mut settings: Settings, samples: Vec<Sample>) -> i32 {
+    watchdog::set_trips(options.watchdog_trips);
     *STORE.lock().unwrap_or_else(PoisonError::into_inner) = Some(store);
     DEBUG_STALL_ARMED.store(options.debug_stall, Ordering::Relaxed);
     DEBUG_NO_ANCHOR_ARMED.store(options.debug_no_anchor, Ordering::Relaxed);
@@ -578,7 +583,20 @@ impl Ui {
                     self.retry_widget(false);
                 }
             }
-            WM_APP_SELF_RETRY if self.tray_reason.is_some_and(should_retry_widget) => {
+            WM_APP_SELF_RETRY if self.can_retry_widget() => {
+                if self.tray_reason == Some(TrayReason::Watchdog)
+                    && watchdog::fullscreen_app_active()
+                {
+                    unsafe {
+                        SetTimer(
+                            Some(self.host),
+                            SELF_RETRY_TIMER,
+                            fallback::FULLSCREEN_WAIT_MS,
+                            None,
+                        )
+                    };
+                    return;
+                }
                 if let Some(s) = &mut self.self_retry {
                     s.done = s.done.saturating_add(1);
                 }
@@ -810,8 +828,26 @@ impl Ui {
         self.schedule_self_retry();
     }
 
+    fn can_retry_widget(&self) -> bool {
+        self.settings.display == DisplayMode::Widget
+            && self
+                .tray_reason
+                .is_some_and(|reason| should_retry_widget(reason, watchdog::trips()))
+    }
+
     fn schedule_self_retry(&mut self) {
-        if !self.tray_reason.is_some_and(should_retry_widget) {
+        if !self.can_retry_widget() {
+            return;
+        }
+        if self.tray_reason == Some(TrayReason::Watchdog) && watchdog::fullscreen_app_active() {
+            unsafe {
+                SetTimer(
+                    Some(self.host),
+                    SELF_RETRY_TIMER,
+                    fallback::FULLSCREEN_WAIT_MS,
+                    None,
+                )
+            };
             return;
         }
         let s = self.self_retry.get_or_insert_with(|| SelfRetry {
@@ -825,7 +861,18 @@ impl Ui {
     }
 
     fn retry_widget(&mut self, again_later: bool) -> bool {
-        if !self.tray_reason.is_some_and(should_retry_widget) {
+        if !self.can_retry_widget() {
+            return false;
+        }
+        if self.tray_reason == Some(TrayReason::Watchdog) && watchdog::fullscreen_app_active() {
+            unsafe {
+                SetTimer(
+                    Some(self.host),
+                    SELF_RETRY_TIMER,
+                    fallback::FULLSCREEN_WAIT_MS,
+                    None,
+                )
+            };
             return false;
         }
 
@@ -858,6 +905,7 @@ impl Ui {
     }
 
     fn choose_widget(&mut self) {
+        watchdog::set_trips(0);
         if matches!(self.surface, Surface::Widgets(_)) {
             return;
         }
@@ -1274,6 +1322,7 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 post_once(&TIPS_PENDING, WM_APP_TIPS);
             }
         }
+        WM_APP_PING => watchdog::beat(),
         WM_APP_CHANGED..=WM_APP_CHECK_WIDGET
         | WM_APP_SELF_RETRY
         | WM_APP_NOTIFY_DONE

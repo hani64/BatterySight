@@ -122,7 +122,7 @@ Every `unsafe` block, `unsafe fn`, and `unsafe impl` in BatterySight is audited 
 ### `crates/app/src/ui/mod.rs`
 
 - **`hover_delay`, `tick_ms`, `hinstance`**: `GetDoubleClickTime`, `GetTickCount64`, and `GetModuleHandleW(None)` take no pointers.
-- **`run`, `host_proc`, `create_host`, `post`, `post_with`, `exit`, `fall_back_to_tray`, `schedule_self_retry`, `retry_widget`, `choose_widget`, `choose_tray`, `hover`, `hit`, `end_hover`, `check_widget_later`, `start_widget_checks`**: Register process-lifetime window classes with static literals, run the main `GetMessageW` loop, manage timers (`SetTimer`/`KillTimer`) on our own host window, query `GetCursorPos` into a stack `POINT`, post pointer-free `WM_APP_*` messages, and forward unhandled messages to `DefWindowProcW`.
+- **`run`, `host_proc`, `create_host`, `post`, `post_with`, `exit`, `fall_back_to_tray`, `schedule_self_retry`, `retry_widget`, `choose_widget`, `choose_tray`, `hover`, `hit`, `end_hover`, `check_widget_later`, `start_widget_checks`**: Register process-lifetime window classes with static literals, run the main `GetMessageW` loop, update the watchdog beat immediately on `WM_APP_PING`, manage timers (`SetTimer`/`KillTimer`) on our own host window, query `GetCursorPos` into a stack `POINT`, post pointer-free `WM_APP_*` messages, and forward unhandled messages to `DefWindowProcW`.
 - **`light_theme`**: `RegGetValueW` reads a `DWORD` into a stack `u32` whose size matches `RRF_RT_REG_DWORD`.
 
 ### `crates/app/src/ui/notify.rs`
@@ -155,12 +155,13 @@ Every `unsafe` block, `unsafe fn`, and `unsafe impl` in BatterySight is audited 
 ### `crates/app/src/ui/watchdog.rs`
 
 - **`now_ms`**: `GetTickCount64()` takes no pointers.
+- **`fullscreen_app_active`**: `SHQueryUserNotificationState()` returns an enum value directly with no pointer arguments.
 - **`explorer_responsive`**: `FindWindowW` uses a static literal class name; `SendMessageTimeoutW` writes into a stack `usize` outliving the call.
 - **`trip`**: `ExitProcess(TRIPPED_EXIT_CODE)` terminates the process immediately so a stalled widget thread releases Explorer's input queue.
 
 ### `crates/app/src/ui/widget.rs`
 
-- **Window & layered painting (`create`, `destroy`, `paint`, `position`, `is_covered`, `widget_proc`, `style_visible`, `arrange`, `hit`)**: `CreateWindowExW`, `UpdateLayeredWindow`, `SetWindowPos`, `ShowWindow`, `DestroyWindow`, `IsWindow`, `IsWindowVisible`, `GetWindow`, `GetDpiForWindow`, `ScreenToClient`, `TrackMouseEvent`, and `DefWindowProcW` act on our own widget windows (and sibling taskbar windows walked read-only by `is_covered` up to `MAX_Z_WALK` steps with cycle termination) and live stack structs.
+- **Window & layered painting (`create`, `destroy`, `paint`, `position`, `is_covered`, `widget_proc`, `style_visible`, `arrange`, `hit`)**: `CreateWindowExW`, `UpdateLayeredWindow`, `SetWindowPos` (using `SWP_ASYNCWINDOWPOS` in `position` so display mode switches cannot block), `ShowWindow`, `DestroyWindow`, `IsWindow`, `IsWindowVisible`, `GetWindow`, `GetDpiForWindow`, `ScreenToClient`, `TrackMouseEvent`, and `DefWindowProcW` act on our own widget windows (and sibling taskbar windows walked read-only by `is_covered` up to `MAX_Z_WALK` steps with cycle termination) and live stack structs.
 - **WinEvent hooks (`hook_taskbars`, `unhook`, `on_win_event`)**: `GetWindowThreadProcessId`, `SetWinEventHook` (out-of-context, matching `WINEVENTPROC`), `UnhookWinEvent` (called on the installing thread), and `GetAncestor`/`GetClassNameW` use stack buffers outliving the calls.
 - **Taskbar & monitor inspection (`taskbars`, `monitor_device`, `monitor_info`, `monitors`, `primary_anchor_ready`, `child`, `visible_child`, `window_rect`, `client_rect`)**: `FindWindowW`, `FindWindowExW`, `MonitorFromWindow`, `GetMonitorInfoW`, `EnumDisplayMonitors` (passing a live `Vec` pointer for the synchronous enumeration), `GetWindowRect`, and `GetClientRect` read window-manager state with live stack structs.
 - **Win10 task button narrowing (`narrow_task_buttons`, `restore_task_buttons`, `narrower_thread`)**: `ScreenToClient`, `PostMessageW(WM_SIZE)` (asynchronous), and `SetWindowPos(..., SWP_ASYNCWINDOWPOS)` on the windowless narrower thread operate on taskbar child handles without waiting on Explorer.

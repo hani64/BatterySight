@@ -39,7 +39,7 @@
 
 `crates/app/src/ui/mod.rs` coordinates the hidden top-level host window (receiving `TaskbarCreated` broadcasts), widgets or tray icons, hover card, menu, notifications, and history window:
 
-- **Threading**: the UI thread never blocks on disk, registry, UIA, or Explorer-blocking layout. Device runtime callbacks post `WM_APP_CHANGED`; disk/registry writes go to `Store`; the history window runs on its own thread; UIA and Win10 task-button narrowing run on windowless worker threads; the watchdog runs on a windowless thread.
+- **Threading**: the UI thread never blocks on disk, registry, UIA, or Explorer-blocking layout (`SetWindowPos` on widget children uses `SWP_ASYNCWINDOWPOS` so fullscreen mode switches cannot stall the UI thread on DWM/Explorer). Device runtime callbacks post `WM_APP_CHANGED`; disk/registry writes go to `Store`; the history window runs on its own thread; UIA and Win10 task-button narrowing run on windowless worker threads; the watchdog runs on a windowless thread.
 - **Re-entrancy rule**: Explorer-facing calls (`CreateWindowExW`/`DestroyWindow` on taskbar children, `SetWindowPos`, `UpdateLayeredWindow`, `Shell_NotifyIconW`) can synchronously dispatch sent messages like `TaskbarCreated`. Therefore:
   1. External window messages and WinEvent callbacks never borrow `UI` state directly—they only post `WM_APP_*` messages (coalesced via `LAYOUT_PENDING`, `ENV_PENDING`, `HOVER_PENDING`, `TIPS_PENDING`). The sole exception is `WM_ENDSESSION` (when `wp.0 != 0`), which calls `exit()` directly to flush writes before Windows terminates the session; `exit()` checks `ui_busy()` and re-posts `WM_APP_EXIT` if `UI` is currently borrowed, otherwise takes `UI` out immediately and calls `Ui::exit`.
   2. Only `WM_APP_*` handlers borrow `UI` state; if already borrowed during a nested dispatch, the message is re-posted.
@@ -90,7 +90,7 @@
 
 ## Tray Fallback Policy
 
-`crates/app/src/ui/fallback.rs` tracks `TrayReason` (`UserChoice`, `TrayOnlyFlag`, `Watchdog`, `CreateFailed`, `NoAnchor`), traces fallbacks to `sends.log`, and schedules bounded self-retries (`15 s`, `60 s`, `300 s`) only for transient failures (`CreateFailed`, `NoAnchor`)—never after a watchdog relaunch.
+`crates/app/src/ui/fallback.rs` tracks `TrayReason` (`UserChoice`, `TrayOnlyFlag`, `Watchdog`, `CreateFailed`, `NoAnchor`), traces fallbacks to `sends.log`, and schedules bounded self-retries (`15 s`, `60 s`, `300 s`) for transient failures (`CreateFailed`, `NoAnchor`) as well as bounded watchdog auto-recovery (`MAX_WATCHDOG_AUTO_RETRIES = 2`). While `SHQueryUserNotificationState` reports a fullscreen application active (`FULLSCREEN_WAIT_MS = 15 s`), watchdog auto-recovery defers retrying without consuming backoff attempts until the desktop is active again.
 
 ## Context Menu
 
@@ -130,9 +130,10 @@
 
 `crates/app/src/ui/watchdog.rs` protects Explorer's taskbar input queue from stalls while widgets exist:
 
-- The widget thread updates an atomic heartbeat (`beat`) on every message-loop turn and 500 ms timer; a windowless thread checks every 500 ms.
+- The widget thread updates an atomic heartbeat (`beat`) on every message-loop turn, 500 ms timer, and active `WM_APP_PING` wakeups; a windowless thread checks every 500 ms and posts `WM_APP_PING` once staleness reaches 1 s (`PING_AFTER_MS`) so `WM_TIMER` starvation under CPU load cannot trigger false trips.
 - `Staleness` counts only gaps between on-time checks (`<= ON_TIME_GAP_MS`), so system sleep or thread starvation never causes false trips.
-- Trips if stale `> 1.5 s` while Explorer answers `WM_NULL` within 200 ms, or `> 5 s` unconditionally; flushes `Store`, best-effort removes any temporary notify icon, spawns `--tray-only --takeover`, and calls `ExitProcess(TRIPPED_EXIT_CODE)`.
+- Queries `SHQueryUserNotificationState` (`fullscreen_app_active`) lazily only past the desktop soft limit, enforcing `3 s / 8 s` (`limit_ms / hard_limit_ms`) on the desktop and `10 s / 20 s` (`fullscreen_limit_ms / fullscreen_hard_limit_ms`) during fullscreen/busy apps (soft limits require Explorer to answer `WM_NULL` within 200 ms; hard limits trip unconditionally).
+- Before exiting on a trip, logs `watchdog trip stale_ms=... fullscreen=... explorer_ok=...`, flushes `Store`, best-effort removes any temporary notify icon, spawns `--tray-only --takeover --watchdog-trips=<n+1>`, and calls `ExitProcess(TRIPPED_EXIT_CODE)`. Five minutes of healthy widget uptime (`HEALTHY_RESET_MS`) resets `TRIPS` to `0`.
 
 ## Screenshot Renderer
 

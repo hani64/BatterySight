@@ -803,7 +803,12 @@ fn position(
                     0,
                     0,
                     0,
-                    SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    SWP_HIDEWINDOW
+                        | SWP_NOMOVE
+                        | SWP_NOSIZE
+                        | SWP_NOZORDER
+                        | SWP_NOACTIVATE
+                        | SWP_ASYNCWINDOWPOS,
                 )
             };
         }
@@ -846,7 +851,7 @@ fn position(
             0,
             p.size.cx,
             p.size.cy,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS,
         )
     };
 }

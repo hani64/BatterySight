@@ -39,6 +39,7 @@ fn main() {
         Err(Some(instance)) => instance,
     };
     batterysight_win::trace::enable();
+    let tray_only = has("--tray-only");
     let takeover = has("--takeover");
 
     let store = Store::start();
@@ -47,10 +48,11 @@ fn main() {
     let samples = store.load_history(ui::unix_now_ms());
     let options = ui::Options {
         tray: ui::fallback::start_reason(
-            has("--tray-only"),
+            tray_only,
             takeover,
             settings.display == DisplayMode::Tray,
         ),
+        watchdog_trips: ui::watchdog::parse_trips_arg(&args, tray_only, takeover),
         debug_stall: cfg!(debug_assertions) && has("--debug-stall-widget"),
         debug_no_anchor: cfg!(debug_assertions) && has("--debug-force-no-anchor"),
     };

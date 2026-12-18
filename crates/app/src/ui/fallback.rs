@@ -1,5 +1,8 @@
 use batterysight_win::trace::ui_line;
 
+pub const MAX_WATCHDOG_AUTO_RETRIES: u8 = 2;
+pub const FULLSCREEN_WAIT_MS: u32 = 15_000;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayReason {
     UserChoice,
@@ -13,8 +16,12 @@ pub enum TrayReason {
     NoAnchor,
 }
 
-pub fn should_retry_widget(reason: TrayReason) -> bool {
-    matches!(reason, TrayReason::CreateFailed | TrayReason::NoAnchor)
+pub fn should_retry_widget(reason: TrayReason, watchdog_trips: u8) -> bool {
+    match reason {
+        TrayReason::CreateFailed | TrayReason::NoAnchor => true,
+        TrayReason::Watchdog => watchdog_trips <= MAX_WATCHDOG_AUTO_RETRIES,
+        TrayReason::UserChoice | TrayReason::TrayOnlyFlag => false,
+    }
 }
 
 pub fn next_self_retry(attempts_done: u8) -> Option<u32> {
@@ -52,12 +59,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn retry_only_after_create_failed_or_no_anchor() {
-        assert!(should_retry_widget(TrayReason::CreateFailed));
-        assert!(should_retry_widget(TrayReason::NoAnchor));
-        assert!(!should_retry_widget(TrayReason::UserChoice));
-        assert!(!should_retry_widget(TrayReason::TrayOnlyFlag));
-        assert!(!should_retry_widget(TrayReason::Watchdog));
+    fn retry_after_transient_and_bounded_watchdog_trips() {
+        assert!(should_retry_widget(TrayReason::CreateFailed, 0));
+        assert!(should_retry_widget(TrayReason::NoAnchor, 0));
+        assert!(should_retry_widget(TrayReason::Watchdog, 1));
+        assert!(should_retry_widget(
+            TrayReason::Watchdog,
+            MAX_WATCHDOG_AUTO_RETRIES
+        ));
+        assert!(!should_retry_widget(
+            TrayReason::Watchdog,
+            MAX_WATCHDOG_AUTO_RETRIES + 1
+        ));
+        assert!(!should_retry_widget(TrayReason::UserChoice, 0));
+        assert!(!should_retry_widget(TrayReason::TrayOnlyFlag, 0));
     }
 
     #[test]
