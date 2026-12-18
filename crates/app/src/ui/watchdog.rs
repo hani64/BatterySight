@@ -189,14 +189,40 @@ pub fn arm(armed: bool) {
     ARMED.store(armed, Ordering::Release);
 }
 
-pub fn spawn() {
-    static SPAWNED: AtomicBool = AtomicBool::new(false);
-    if SPAWNED.swap(true, Ordering::Relaxed) {
-        return;
+pub fn spawn() -> bool {
+    const STOPPED: u8 = 0;
+    const STARTING: u8 = 1;
+    const RUNNING: u8 = 2;
+    static STATE: AtomicU8 = AtomicU8::new(STOPPED);
+    loop {
+        match STATE.load(Ordering::Acquire) {
+            RUNNING => return true,
+            STARTING => {
+                thread::yield_now();
+            }
+            _ => {
+                if STATE
+                    .compare_exchange(STOPPED, STARTING, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+                {
+                    continue;
+                }
+                match thread::Builder::new()
+                    .name("batterysight-watchdog".into())
+                    .spawn(watch)
+                {
+                    Ok(_) => {
+                        STATE.store(RUNNING, Ordering::Release);
+                        return true;
+                    }
+                    Err(_) => {
+                        STATE.store(STOPPED, Ordering::Release);
+                        return false;
+                    }
+                }
+            }
+        }
     }
-    let _ = thread::Builder::new()
-        .name("batterysight-watchdog".into())
-        .spawn(watch);
 }
 
 fn watch() {

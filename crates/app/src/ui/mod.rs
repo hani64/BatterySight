@@ -417,9 +417,14 @@ pub fn run(options: &Options, store: Store, mut settings: Settings, samples: Vec
         .map_err(|_| TrayReason::CreateFailed),
     };
     let (surface, tray_reason, views) = match widgets {
+        Ok(widgets) if start_widget_checks(host) => (Surface::Widgets(widgets), None, plain),
         Ok(widgets) => {
-            start_widget_checks(host);
-            (Surface::Widgets(widgets), None, plain)
+            drop(widgets);
+            fallback::trace(TrayReason::CreateFailed);
+            let views = views(&states, &settings, Some(&Tips::new(&history)));
+            let mut tray = Tray::new(host);
+            tray.show(&views, light);
+            (Surface::Tray(tray), Some(TrayReason::CreateFailed), views)
         }
         Err(reason) => {
             fallback::trace_with_detail(reason, options.watchdog_detail);
@@ -439,6 +444,7 @@ pub fn run(options: &Options, store: Store, mut settings: Settings, samples: Vec
         surface,
         tray_reason,
         self_retry: None,
+        watchdog_attempts: 0,
         alerts: Alerts::default(),
         notifier: Notifier::new(host),
         history,
@@ -498,6 +504,8 @@ struct Ui {
     tray_reason: Option<TrayReason>,
 
     self_retry: Option<SelfRetry>,
+
+    watchdog_attempts: u8,
 
     alerts: Alerts,
     notifier: Notifier,
@@ -797,6 +805,7 @@ impl Ui {
 
     fn fall_back_to_tray(&mut self, reason: TrayReason) {
         self.tray_reason = Some(reason);
+        self.sync_watchdog_attempts();
         watchdog::arm(false);
 
         unsafe {
@@ -814,29 +823,56 @@ impl Ui {
         self.schedule_self_retry();
     }
 
+    fn sync_watchdog_attempts(&mut self) {
+        if watchdog::trips() == 0 && self.tray_reason != Some(TrayReason::Watchdog) {
+            self.watchdog_attempts = 0;
+        }
+    }
+
+    fn watchdog_guarded(&self) -> bool {
+        self.tray_reason == Some(TrayReason::Watchdog) || watchdog::trips() > 0
+    }
+
     fn can_retry_widget(&self) -> bool {
-        let done = self.self_retry.as_ref().map_or(0, |s| s.done);
-        self.settings.display == DisplayMode::Widget
-            && self
-                .tray_reason
-                .is_some_and(|reason| fallback::has_retry_budget(reason, watchdog::trips(), done))
+        if self.settings.display != DisplayMode::Widget {
+            return false;
+        }
+        let Some(reason) = self.tray_reason else {
+            return false;
+        };
+        if self.watchdog_guarded() {
+            should_retry_widget(reason, watchdog::trips())
+                && fallback::has_retry_budget(
+                    TrayReason::Watchdog,
+                    watchdog::trips(),
+                    self.watchdog_attempts,
+                )
+        } else {
+            should_retry_widget(reason, watchdog::trips())
+        }
     }
 
     fn schedule_self_retry(&mut self) {
+        self.sync_watchdog_attempts();
         if !self.tray_reason.is_some_and(|reason| {
             self.settings.display == DisplayMode::Widget
                 && should_retry_widget(reason, watchdog::trips())
         }) {
             return;
         }
+        let guarded = self.watchdog_guarded();
+        let initial_done = if guarded { self.watchdog_attempts } else { 0 };
         let s = self.self_retry.get_or_insert_with(|| SelfRetry {
             since: Instant::now(),
-            done: 0,
+            done: initial_done,
         });
+        if guarded {
+            s.done = self.watchdog_attempts;
+        }
         if fallback::next_self_retry(s.done).is_none() {
             return;
         }
-        if self.tray_reason == Some(TrayReason::Watchdog) && watchdog::fullscreen_app_active() {
+        if guarded && watchdog::fullscreen_app_active() {
             s.since = Instant::now();
             unsafe {
                 SetTimer(
@@ -855,15 +891,21 @@ impl Ui {
     }
 
     fn retry_widget(&mut self, again_later: bool, from_timer: bool) -> bool {
+        self.sync_watchdog_attempts();
         if !self.can_retry_widget() {
             return false;
         }
-        if self.tray_reason == Some(TrayReason::Watchdog) {
+        let guarded = self.watchdog_guarded();
+        if guarded {
             let s = self.self_retry.get_or_insert_with(|| SelfRetry {
                 since: Instant::now(),
-                done: 0,
+                done: self.watchdog_attempts,
             });
-            if !fallback::has_retry_budget(TrayReason::Watchdog, watchdog::trips(), s.done) {
+            if !fallback::has_retry_budget(
+                TrayReason::Watchdog,
+                watchdog::trips(),
+                self.watchdog_attempts,
+            ) {
                 return false;
             }
             if watchdog::fullscreen_app_active() {
@@ -878,7 +920,8 @@ impl Ui {
                 };
                 return false;
             }
-            s.done = s.done.saturating_add(1);
+            self.watchdog_attempts = self.watchdog_attempts.saturating_add(1);
+            s.done = self.watchdog_attempts;
         } else if from_timer {
             let s = self.self_retry.get_or_insert_with(|| SelfRetry {
                 since: Instant::now(),
@@ -887,7 +930,9 @@ impl Ui {
             s.done = s.done.saturating_add(1);
         }
 
-        arm_watchdog_for_restore();
+        if !arm_watchdog_for_restore() {
+            return false;
+        }
         let widgets = if widget::primary_anchor_ready() {
             Widgets::new(
                 &self.views,
@@ -909,24 +954,34 @@ impl Ui {
             return false;
         };
 
+        if !start_widget_checks(self.host) {
+            drop(widgets);
+            watchdog::arm(false);
+            return false;
+        }
         let _ = unsafe { KillTimer(Some(self.host), SELF_RETRY_TIMER) };
         self.tray_reason = None;
         self.self_retry = None;
 
         self.set_surface(Surface::Widgets(widgets));
-        start_widget_checks(self.host);
         true
     }
 
     fn choose_widget(&mut self) {
         watchdog::set_trips(0);
+        self.watchdog_attempts = 0;
         if matches!(self.surface, Surface::Widgets(_)) {
             return;
         }
 
         let _ = unsafe { KillTimer(Some(self.host), SELF_RETRY_TIMER) };
         self.self_retry = None;
-        arm_watchdog_for_restore();
+        if !arm_watchdog_for_restore() {
+            self.tray_reason = Some(TrayReason::CreateFailed);
+            fallback::trace(TrayReason::CreateFailed);
+            self.schedule_self_retry();
+            return;
+        }
         match Widgets::new(
             &self.views,
             self.light,
@@ -934,11 +989,17 @@ impl Ui {
             self.settings.widget_side,
             self.settings.widget_offset,
         ) {
-            Ok(widgets) => {
+            Ok(widgets) if start_widget_checks(self.host) => {
                 self.tray_reason = None;
 
                 self.set_surface(Surface::Widgets(widgets));
-                start_widget_checks(self.host);
+            }
+            Ok(widgets) => {
+                drop(widgets);
+                watchdog::arm(false);
+                self.tray_reason = Some(TrayReason::CreateFailed);
+                fallback::trace(TrayReason::CreateFailed);
+                self.schedule_self_retry();
             }
             Err(_) => {
                 watchdog::arm(false);
@@ -1193,16 +1254,23 @@ fn check_widget_later(host: HWND) {
     unsafe { SetTimer(Some(host), WIDGET_CHECK_TIMER, WIDGET_CHECK_MS, None) };
 }
 
-fn arm_watchdog_for_restore() {
+fn arm_watchdog_for_restore() -> bool {
     watchdog::arm(true);
-    watchdog::spawn();
+    if !watchdog::spawn() {
+        watchdog::arm(false);
+        return false;
+    }
+    true
 }
 
-fn start_widget_checks(host: HWND) {
-    arm_watchdog_for_restore();
+fn start_widget_checks(host: HWND) -> bool {
+    if !arm_watchdog_for_restore() {
+        return false;
+    }
 
     unsafe { SetTimer(Some(host), HEARTBEAT_TIMER, watchdog::INTERVAL_MS, None) };
     check_widget_later(host);
+    true
 }
 
 fn take_debug_stall() -> bool {

@@ -1,4 +1,6 @@
 use std::ffi::c_void;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread;
 use std::time::Duration;
@@ -45,6 +47,8 @@ const WIDGETS_POLL: Duration = Duration::from_secs(5);
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
+static NEXT_WIDGET_ID: AtomicU64 = AtomicU64::new(1);
+
 #[derive(Debug)]
 pub struct CreateFailed;
 
@@ -67,6 +71,8 @@ pub struct Widgets {
 }
 
 struct Widget {
+    id: u64,
+    live: Arc<AtomicBool>,
     hwnd: HWND,
     bar: HWND,
     primary: bool,
@@ -138,16 +144,14 @@ enum PositionCmd {
     },
 }
 
-impl PositionCmd {
-    fn hwnd(self) -> isize {
-        match self {
-            Self::Hide(hwnd) | Self::Show { hwnd, .. } => hwnd,
-        }
-    }
+struct PositionTask {
+    widget_id: u64,
+    live: Arc<AtomicBool>,
+    cmd: PositionCmd,
 }
 
 struct Positioner {
-    requests: Sender<PositionCmd>,
+    requests: Sender<PositionTask>,
 }
 
 impl Widgets {
@@ -325,7 +329,7 @@ impl Widgets {
                     b.painted,
                     &mut self.narrower,
                     &mut self.positioner,
-                );
+                )?;
             }
         }
         if ask_uia {
@@ -372,11 +376,17 @@ impl Widgets {
     }
 
     pub fn missing(&self) -> bool {
-        needs_tray(!taskbars().is_empty(), self.shown())
+        needs_tray(!taskbars().is_empty(), self.visible())
     }
 
     pub fn shown(&self) -> bool {
         self.widgets.iter().any(|w| w.pos.is_some())
+    }
+
+    pub fn visible(&self) -> bool {
+        self.widgets
+            .iter()
+            .any(|w| w.pos.is_some() && style_visible(w.hwnd))
     }
 
     pub fn effective_side(&self) -> WidgetSide {
@@ -643,6 +653,8 @@ fn create(bar: HWND, primary: bool) -> Result<Widget, CreateFailed> {
     }
     .map_err(|_| CreateFailed)?;
     Ok(Widget {
+        id: NEXT_WIDGET_ID.fetch_add(1, Ordering::Relaxed),
+        live: Arc::new(AtomicBool::new(true)),
         hwnd,
         bar,
         primary,
@@ -656,6 +668,7 @@ fn create(bar: HWND, primary: bool) -> Result<Widget, CreateFailed> {
 }
 
 fn remove(w: &mut Widget) {
+    w.live.store(false, Ordering::Release);
     restore_task_buttons(w);
     destroy(w.hwnd);
 }
@@ -826,16 +839,23 @@ fn position(
     p: Painted,
     narrower: &mut Option<Narrower>,
     positioner: &mut Option<Positioner>,
-) {
+) -> Result<(), CreateFailed> {
     let shown = style_visible(w.hwnd);
     let Some((screen_left, on_left)) = placed else {
-        let had_pos = w.pos.take().is_some();
-        w.on_left = false;
-        if shown || had_pos {
-            enqueue_position(positioner, PositionCmd::Hide(w.hwnd.0 as isize));
+        if shown || w.pos.is_some() {
+            enqueue_position(
+                positioner,
+                PositionTask {
+                    widget_id: w.id,
+                    live: Arc::clone(&w.live),
+                    cmd: PositionCmd::Hide(w.hwnd.0 as isize),
+                },
+            )?;
         }
+        w.pos = None;
+        w.on_left = false;
         restore_task_buttons(w);
-        return;
+        return Ok(());
     };
     w.on_left = on_left;
     let mut point = POINT {
@@ -859,30 +879,46 @@ fn position(
     };
     let covered = is_covered(w.hwnd, target);
     if w.pos == Some((left, p.size.cx)) && shown && !covered {
-        return;
+        return Ok(());
     }
-    w.pos = Some((left, p.size.cx));
 
     enqueue_position(
         positioner,
-        PositionCmd::Show {
-            hwnd: w.hwnd.0 as isize,
-            left,
-            width: p.size.cx,
-            height: p.size.cy,
+        PositionTask {
+            widget_id: w.id,
+            live: Arc::clone(&w.live),
+            cmd: PositionCmd::Show {
+                hwnd: w.hwnd.0 as isize,
+                left,
+                width: p.size.cx,
+                height: p.size.cy,
+            },
         },
-    );
+    )?;
+    w.pos = Some((left, p.size.cx));
+    Ok(())
 }
 
-fn enqueue_position(positioner: &mut Option<Positioner>, cmd: PositionCmd) {
+fn enqueue_position(
+    positioner: &mut Option<Positioner>,
+    task: PositionTask,
+) -> Result<(), CreateFailed> {
     if positioner.is_none() {
-        *positioner = spawn_positioner();
+        *positioner = Some(spawn_positioner().ok_or(CreateFailed)?);
     }
-    if let Some(p) = positioner
-        && p.requests.send(cmd).is_err()
-    {
-        *positioner = None;
+    if let Some(p) = positioner {
+        match p.requests.send(task) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                *positioner = None;
+                let fresh = spawn_positioner().ok_or(CreateFailed)?;
+                fresh.requests.send(err.0).map_err(|_| CreateFailed)?;
+                *positioner = Some(fresh);
+                return Ok(());
+            }
+        }
     }
+    Err(CreateFailed)
 }
 
 fn spawn_positioner() -> Option<Positioner> {
@@ -894,27 +930,37 @@ fn spawn_positioner() -> Option<Positioner> {
     Some(Positioner { requests })
 }
 
-fn coalesce_positions(cmds: impl IntoIterator<Item = PositionCmd>) -> Vec<PositionCmd> {
-    let mut batch: Vec<PositionCmd> = Vec::new();
-    for cmd in cmds {
-        if let Some(existing) = batch.iter_mut().find(|c| c.hwnd() == cmd.hwnd()) {
-            *existing = cmd;
+fn coalesce_positions(tasks: impl IntoIterator<Item = PositionTask>) -> Vec<PositionTask> {
+    let mut batch: Vec<PositionTask> = Vec::new();
+    for task in tasks {
+        if !task.live.load(Ordering::Acquire) {
+            continue;
+        }
+        if let Some(existing) = batch.iter_mut().find(|c| c.widget_id == task.widget_id) {
+            *existing = task;
         } else {
-            batch.push(cmd);
+            batch.push(task);
         }
     }
     batch
 }
 
-fn positioner_thread(requests: &Receiver<PositionCmd>) {
+fn positioner_thread(requests: &Receiver<PositionTask>) {
     while let Ok(first) = requests.recv() {
-        for cmd in coalesce_positions(std::iter::once(first).chain(requests.try_iter())) {
-            let hwnd = HWND(cmd.hwnd() as *mut c_void);
+        for task in coalesce_positions(std::iter::once(first).chain(requests.try_iter())) {
+            if !task.live.load(Ordering::Acquire) {
+                continue;
+            }
+            let hwnd = match task.cmd {
+                PositionCmd::Hide(raw) | PositionCmd::Show { hwnd: raw, .. } => {
+                    HWND(raw as *mut c_void)
+                }
+            };
             if !unsafe { IsWindow(Some(hwnd)) }.as_bool() || class_name(hwnd) != WIDGET_CLASS_NAME {
                 continue;
             }
-            let _ = unsafe {
-                match cmd {
+            let res = unsafe {
+                match task.cmd {
                     PositionCmd::Hide(_) => SetWindowPos(
                         hwnd,
                         None,
@@ -945,6 +991,9 @@ fn positioner_thread(requests: &Receiver<PositionCmd>) {
                     ),
                 }
             };
+            if res.is_err() && matches!(task.cmd, PositionCmd::Show { .. }) {
+                post(super::WM_APP_CHECK_WIDGET);
+            }
         }
     }
 }
@@ -2222,38 +2271,59 @@ mod tests {
     }
 
     #[test]
-    fn coalesce_positions_keeps_latest_command_per_hwnd() {
-        let cmds = [
-            PositionCmd::Show {
-                hwnd: 10,
-                left: 100,
-                width: 50,
-                height: 40,
-            },
-            PositionCmd::Show {
-                hwnd: 20,
-                left: 200,
-                width: 60,
-                height: 40,
-            },
-            PositionCmd::Hide(10),
-            PositionCmd::Show {
-                hwnd: 20,
-                left: 240,
-                width: 64,
-                height: 40,
-            },
-        ];
-        assert_eq!(
-            coalesce_positions(cmds),
-            vec![
-                PositionCmd::Hide(10),
-                PositionCmd::Show {
-                    hwnd: 20,
-                    left: 240,
-                    width: 64,
+    fn coalesce_positions_tracks_widget_lifetime_and_id() {
+        let live_a = Arc::new(AtomicBool::new(true));
+        let live_b = Arc::new(AtomicBool::new(true));
+        let dead = Arc::new(AtomicBool::new(false));
+        let tasks = [
+            PositionTask {
+                widget_id: 1,
+                live: Arc::clone(&live_a),
+                cmd: PositionCmd::Show {
+                    hwnd: 10,
+                    left: 100,
+                    width: 50,
                     height: 40,
                 },
+            },
+            PositionTask {
+                widget_id: 2,
+                live: Arc::clone(&live_b),
+                cmd: PositionCmd::Show {
+                    hwnd: 10,
+                    left: 200,
+                    width: 60,
+                    height: 40,
+                },
+            },
+            PositionTask {
+                widget_id: 3,
+                live: Arc::clone(&dead),
+                cmd: PositionCmd::Hide(10),
+            },
+            PositionTask {
+                widget_id: 1,
+                live: Arc::clone(&live_a),
+                cmd: PositionCmd::Hide(10),
+            },
+        ];
+        let out: Vec<(u64, PositionCmd)> = coalesce_positions(tasks)
+            .into_iter()
+            .map(|t| (t.widget_id, t.cmd))
+            .collect();
+        assert_eq!(
+            out,
+            vec![
+                (1, PositionCmd::Hide(10)),
+                (
+                    2,
+                    PositionCmd::Show {
+                        hwnd: 10,
+                        left: 200,
+                        width: 60,
+                        height: 40,
+                    }
+                ),
             ]
         );
     }
