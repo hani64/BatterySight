@@ -39,6 +39,8 @@ static HEARTBEAT: AtomicU64 = AtomicU64::new(0);
 
 static ARMED: AtomicBool = AtomicBool::new(false);
 
+static EXITING: AtomicBool = AtomicBool::new(false);
+
 static TRIPS: AtomicU8 = AtomicU8::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,6 +191,14 @@ pub fn arm(armed: bool) {
     ARMED.store(armed, Ordering::Release);
 }
 
+pub fn set_exiting() {
+    EXITING.store(true, Ordering::Release);
+}
+
+fn should_relaunch_on_trip(exiting: bool) -> bool {
+    !exiting
+}
+
 pub fn spawn() -> bool {
     const STOPPED: u8 = 0;
     const STARTING: u8 = 1;
@@ -292,18 +302,20 @@ fn trip(stale_ms: Ms, fullscreen: bool, explorer_ok: bool) -> ! {
     super::stop_store();
 
     super::notify::delete_on_trip(super::host(), explorer_answers);
-    let next_trips = TRIPS.load(Ordering::Relaxed).saturating_add(1);
-    if let Ok(exe) = std::env::current_exe() {
-        let fs = u8::from(fullscreen);
-        let exp = u8::from(explorer_ok);
-        let _ = Command::new(exe)
-            .args([
-                "--tray-only",
-                "--takeover",
-                &format!("--watchdog-trips={next_trips}"),
-                &format!("--watchdog-detail={stale_ms},{fs},{exp}"),
-            ])
-            .spawn();
+    if should_relaunch_on_trip(EXITING.load(Ordering::Acquire)) {
+        let next_trips = TRIPS.load(Ordering::Relaxed).saturating_add(1);
+        if let Ok(exe) = std::env::current_exe() {
+            let fs = u8::from(fullscreen);
+            let exp = u8::from(explorer_ok);
+            let _ = Command::new(exe)
+                .args([
+                    "--tray-only",
+                    "--takeover",
+                    &format!("--watchdog-trips={next_trips}"),
+                    &format!("--watchdog-detail={stale_ms},{fs},{exp}"),
+                ])
+                .spawn();
+        }
     }
 
     unsafe { ExitProcess(TRIPPED_EXIT_CODE) }
@@ -432,6 +444,12 @@ mod tests {
             parse_trip_detail_arg(&args(&["--watchdog-detail=3200,1,0,extra"])),
             None
         );
+    }
+
+    #[test]
+    fn suppresses_relaunch_when_exiting() {
+        assert!(should_relaunch_on_trip(false));
+        assert!(!should_relaunch_on_trip(true));
     }
 
     #[test]

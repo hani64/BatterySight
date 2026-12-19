@@ -1111,10 +1111,11 @@ impl Ui {
     }
 
     fn exit(self) {
-        watchdog::arm(false);
+        watchdog::set_exiting();
         drop(self.card);
         drop(self.surface);
         drop(self.notifier);
+        watchdog::arm(false);
 
         stop_store();
         history_window::close();

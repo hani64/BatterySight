@@ -144,7 +144,10 @@ struct Narrower {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PositionCmd {
-    Hide(isize),
+    Hide {
+        hwnd: isize,
+        restore_bar: Option<isize>,
+    },
     Show {
         hwnd: isize,
         left: i32,
@@ -859,18 +862,26 @@ fn position(
     let shown = style_visible(w.hwnd);
     let Some((screen_left, on_left)) = placed else {
         if shown || w.pos.is_some() {
+            let restore_bar = w.narrowed.then_some(w.bar.0 as isize);
             enqueue_position(
                 positioner,
                 PositionTask {
                     widget_id: w.id,
                     live: Arc::clone(&w.live),
-                    cmd: PositionCmd::Hide(w.hwnd.0 as isize),
+                    cmd: PositionCmd::Hide {
+                        hwnd: w.hwnd.0 as isize,
+                        restore_bar,
+                    },
                 },
             )?;
+            w.pos = None;
+            w.on_left = false;
+            w.narrowed = false;
+        } else {
+            w.pos = None;
+            w.on_left = false;
+            restore_task_buttons(w);
         }
-        w.pos = None;
-        w.on_left = false;
-        restore_task_buttons(w);
         return Ok(());
     };
     w.on_left = on_left;
@@ -948,11 +959,24 @@ fn spawn_positioner() -> Option<Positioner> {
 
 fn coalesce_positions(tasks: impl IntoIterator<Item = PositionTask>) -> Vec<PositionTask> {
     let mut batch: Vec<PositionTask> = Vec::new();
-    for task in tasks {
+    for mut task in tasks {
         if !*task.live.lock().unwrap_or_else(PoisonError::into_inner) {
             continue;
         }
         if let Some(existing) = batch.iter_mut().find(|c| c.widget_id == task.widget_id) {
+            if let (
+                PositionCmd::Hide {
+                    restore_bar: prev_bar @ Some(_),
+                    ..
+                },
+                PositionCmd::Hide {
+                    restore_bar: next_bar @ None,
+                    ..
+                },
+            ) = (existing.cmd, &mut task.cmd)
+            {
+                *next_bar = prev_bar;
+            }
             *existing = task;
         } else {
             batch.push(task);
@@ -969,7 +993,7 @@ fn positioner_thread(requests: &Receiver<PositionTask>) {
                 continue;
             }
             let hwnd = match task.cmd {
-                PositionCmd::Hide(raw) | PositionCmd::Show { hwnd: raw, .. } => {
+                PositionCmd::Hide { hwnd: raw, .. } | PositionCmd::Show { hwnd: raw, .. } => {
                     HWND(raw as *mut c_void)
                 }
             };
@@ -978,7 +1002,7 @@ fn positioner_thread(requests: &Receiver<PositionTask>) {
             }
             let res = unsafe {
                 match task.cmd {
-                    PositionCmd::Hide(_) => SetWindowPos(
+                    PositionCmd::Hide { .. } => SetWindowPos(
                         hwnd,
                         None,
                         0,
@@ -1009,8 +1033,21 @@ fn positioner_thread(requests: &Receiver<PositionTask>) {
                 }
             };
             drop(live);
-            if res.is_err() && matches!(task.cmd, PositionCmd::Show { .. }) {
-                super::post_with(super::WM_APP_CHECK_WIDGET, task.widget_id);
+            match task.cmd {
+                PositionCmd::Hide { restore_bar, .. } => {
+                    if res.is_ok() {
+                        if let Some(raw) = restore_bar {
+                            post_restore_task_buttons(HWND(raw as *mut c_void));
+                        }
+                    } else {
+                        super::post_with(super::WM_APP_CHECK_WIDGET, task.widget_id);
+                    }
+                }
+                PositionCmd::Show { .. } => {
+                    if res.is_err() {
+                        super::post_with(super::WM_APP_CHECK_WIDGET, task.widget_id);
+                    }
+                }
             }
         }
     }
@@ -1134,12 +1171,19 @@ fn restore_task_buttons(w: &mut Widget) {
     if !std::mem::take(&mut w.narrowed) {
         return;
     }
-    let c = client_rect(w.bar);
+    post_restore_task_buttons(w.bar);
+}
+
+fn post_restore_task_buttons(bar: HWND) {
+    if !unsafe { IsWindow(Some(bar)) }.as_bool() {
+        return;
+    }
+    let c = client_rect(bar);
     let size = (c.right & 0xFFFF) | ((c.bottom & 0xFFFF) << 16);
 
     let _ = unsafe {
         PostMessageW(
-            Some(w.bar),
+            Some(bar),
             WM_SIZE,
             WPARAM(SIZE_RESTORED as usize),
             LPARAM(size as isize),
@@ -2317,12 +2361,26 @@ mod tests {
             PositionTask {
                 widget_id: 3,
                 live: Arc::clone(&dead),
-                cmd: PositionCmd::Hide(10),
+                cmd: PositionCmd::Hide {
+                    hwnd: 10,
+                    restore_bar: None,
+                },
             },
             PositionTask {
                 widget_id: 1,
                 live: Arc::clone(&live_a),
-                cmd: PositionCmd::Hide(10),
+                cmd: PositionCmd::Hide {
+                    hwnd: 10,
+                    restore_bar: Some(99),
+                },
+            },
+            PositionTask {
+                widget_id: 1,
+                live: Arc::clone(&live_a),
+                cmd: PositionCmd::Hide {
+                    hwnd: 10,
+                    restore_bar: None,
+                },
             },
         ];
         let out: Vec<(usize, PositionCmd)> = coalesce_positions(tasks)
@@ -2332,7 +2390,13 @@ mod tests {
         assert_eq!(
             out,
             vec![
-                (1, PositionCmd::Hide(10)),
+                (
+                    1,
+                    PositionCmd::Hide {
+                        hwnd: 10,
+                        restore_bar: Some(99),
+                    }
+                ),
                 (
                     2,
                     PositionCmd::Show {
