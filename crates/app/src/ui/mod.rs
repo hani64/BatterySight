@@ -311,6 +311,8 @@ const WM_APP_TIPS: u32 = WM_APP + 18;
 
 pub(super) const WM_APP_PING: u32 = WM_APP + 19;
 
+pub(super) const WM_APP_WIDGET_HIDDEN: u32 = WM_APP + 20;
+
 const HEARTBEAT_TIMER: usize = 1;
 
 const WIDGET_CHECK_TIMER: usize = 2;
@@ -609,6 +611,11 @@ impl Ui {
             WM_APP_HOVER_DUE => self.hover_due(),
             WM_APP_HOVER_END => self.end_hover(),
 
+            WM_APP_WIDGET_HIDDEN => {
+                if let Surface::Widgets(w) = &mut self.surface {
+                    w.on_hidden(wp.0);
+                }
+            }
             WM_APP_TIPS => self.update_views(&read_snapshot(&self.runtime)),
             _ => {}
         }
@@ -1422,7 +1429,8 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_APP_CHANGED..=WM_APP_CHECK_WIDGET
         | WM_APP_SELF_RETRY
         | WM_APP_NOTIFY_DONE
-        | WM_APP_RESUMED..=WM_APP_TIPS => {
+        | WM_APP_RESUMED..=WM_APP_TIPS
+        | WM_APP_WIDGET_HIDDEN => {
             if ui_busy() {
                 if unsafe { PostMessageW(Some(hwnd), msg, wp, lp) }.is_err() {
                     clear_pending(msg);
