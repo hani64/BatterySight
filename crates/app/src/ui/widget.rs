@@ -1,5 +1,7 @@
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -29,7 +31,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, ULW_ALPHA, UpdateLayeredWindow,
     WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CONTEXTMENU, WM_DPICHANGED_AFTERPARENT,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_SIZE, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_VISIBLE,
+    WM_SIZE, WM_WINDOWPOSCHANGED, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_VISIBLE,
 };
 use windows::core::{BOOL, PCWSTR, w};
 
@@ -45,6 +48,17 @@ const WIDGETS_POLL: Duration = Duration::from_secs(5);
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
+static NEXT_WIDGET_ID: AtomicUsize = AtomicUsize::new(1);
+
+fn next_widget_id() -> usize {
+    loop {
+        let id = NEXT_WIDGET_ID.fetch_add(1, Ordering::Relaxed);
+        if id != 0 {
+            return id;
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct CreateFailed;
 
@@ -59,12 +73,16 @@ pub struct Widgets {
 
     narrower: Option<Narrower>,
 
+    positioner: Option<Positioner>,
+
     monitors: MonitorChoice,
     side: WidgetSide,
     offset: u16,
 }
 
 struct Widget {
+    id: usize,
+    live: Arc<Mutex<bool>>,
     hwnd: HWND,
     bar: HWND,
     primary: bool,
@@ -125,6 +143,27 @@ struct Narrower {
     requests: Sender<(isize, i32, i32)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PositionCmd {
+    Hide(isize),
+    Show {
+        hwnd: isize,
+        left: i32,
+        width: i32,
+        height: i32,
+    },
+}
+
+struct PositionTask {
+    widget_id: usize,
+    live: Arc<Mutex<bool>>,
+    cmd: PositionCmd,
+}
+
+struct Positioner {
+    requests: Sender<PositionTask>,
+}
+
 impl Widgets {
     pub fn new(
         views: &[DeviceView],
@@ -140,6 +179,7 @@ impl Widgets {
             hooked: Vec::new(),
             uia: None,
             narrower: None,
+            positioner: None,
             monitors: monitors.clone(),
             side,
             offset,
@@ -292,7 +332,14 @@ impl Widgets {
         let placements = resolve_placements(&inputs);
         for ((w, entry), placed) in self.widgets.iter_mut().zip(&prepared).zip(placements) {
             if let Some(b) = entry {
-                position(w, b.bar_rect, placed, b.painted, &mut self.narrower);
+                position(
+                    w,
+                    b.bar_rect,
+                    placed,
+                    b.painted,
+                    &mut self.narrower,
+                    &mut self.positioner,
+                )?;
             }
         }
         if ask_uia {
@@ -339,11 +386,33 @@ impl Widgets {
     }
 
     pub fn missing(&self) -> bool {
-        needs_tray(!taskbars().is_empty(), self.shown())
+        needs_tray(!taskbars().is_empty(), self.visible())
     }
 
     pub fn shown(&self) -> bool {
         self.widgets.iter().any(|w| w.pos.is_some())
+    }
+
+    pub fn visible(&self) -> bool {
+        self.widgets
+            .iter()
+            .any(|w| w.pos.is_some() && style_visible(w.hwnd))
+    }
+
+    pub fn has_widget_id(&self, id: usize) -> bool {
+        self.widgets.iter().any(|w| w.id == id)
+    }
+
+    pub fn on_hidden(&mut self, hwnd_raw: usize) {
+        if let Some(w) = self
+            .widgets
+            .iter_mut()
+            .find(|w| w.hwnd.0 as usize == hwnd_raw)
+            && w.pos.is_none()
+            && !style_visible(w.hwnd)
+        {
+            restore_task_buttons(w);
+        }
     }
 
     pub fn effective_side(&self) -> WidgetSide {
@@ -499,6 +568,7 @@ unsafe extern "system" fn on_win_event(
 }
 
 const TASKBAR_CLASSES: [&str; 2] = ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"];
+const WIDGET_CLASS_NAME: &str = "BatterySightWidget";
 const TRAY_NOTIFY_CLASS: &str = "TrayNotifyWnd";
 
 const FEEDS_CLASSES: [&str; 2] = ["ShellFeedsTaskbarViewWindow", "DynamicContent2"];
@@ -585,6 +655,12 @@ pub unsafe extern "system" fn widget_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
 
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
         }
+        WM_WINDOWPOSCHANGED => {
+            if !style_visible(hwnd) {
+                super::post_with(super::WM_APP_WIDGET_HIDDEN, hwnd.0 as usize);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
 
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
@@ -609,6 +685,8 @@ fn create(bar: HWND, primary: bool) -> Result<Widget, CreateFailed> {
     }
     .map_err(|_| CreateFailed)?;
     Ok(Widget {
+        id: next_widget_id(),
+        live: Arc::new(Mutex::new(true)),
         hwnd,
         bar,
         primary,
@@ -622,6 +700,10 @@ fn create(bar: HWND, primary: bool) -> Result<Widget, CreateFailed> {
 }
 
 fn remove(w: &mut Widget) {
+    {
+        let mut live = w.live.lock().unwrap_or_else(PoisonError::into_inner);
+        *live = false;
+    }
     restore_task_buttons(w);
     destroy(w.hwnd);
 }
@@ -791,26 +873,27 @@ fn position(
     placed: Option<(i32, bool)>,
     p: Painted,
     narrower: &mut Option<Narrower>,
-) {
+    positioner: &mut Option<Positioner>,
+) -> Result<(), CreateFailed> {
     let shown = style_visible(w.hwnd);
     let Some((screen_left, on_left)) = placed else {
-        if shown {
-            let _ = unsafe {
-                SetWindowPos(
-                    w.hwnd,
-                    None,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                )
-            };
+        if shown || w.pos.is_some() {
+            enqueue_position(
+                positioner,
+                PositionTask {
+                    widget_id: w.id,
+                    live: Arc::clone(&w.live),
+                    cmd: PositionCmd::Hide(w.hwnd.0 as isize),
+                },
+            )?;
+            w.pos = None;
+            w.on_left = false;
+        } else {
+            w.pos = None;
+            w.on_left = false;
+            restore_task_buttons(w);
         }
-        w.pos = None;
-        w.on_left = false;
-        restore_task_buttons(w);
-        return;
+        return Ok(());
     };
     w.on_left = on_left;
     let mut point = POINT {
@@ -834,21 +917,125 @@ fn position(
     };
     let covered = is_covered(w.hwnd, target);
     if w.pos == Some((left, p.size.cx)) && shown && !covered {
-        return;
+        return Ok(());
     }
-    w.pos = Some((left, p.size.cx));
 
-    let _ = unsafe {
-        SetWindowPos(
-            w.hwnd,
-            Some(HWND_TOP),
-            left,
-            0,
-            p.size.cx,
-            p.size.cy,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        )
-    };
+    enqueue_position(
+        positioner,
+        PositionTask {
+            widget_id: w.id,
+            live: Arc::clone(&w.live),
+            cmd: PositionCmd::Show {
+                hwnd: w.hwnd.0 as isize,
+                left,
+                width: p.size.cx,
+                height: p.size.cy,
+            },
+        },
+    )?;
+    w.pos = Some((left, p.size.cx));
+    Ok(())
+}
+
+fn enqueue_position(
+    positioner: &mut Option<Positioner>,
+    task: PositionTask,
+) -> Result<(), CreateFailed> {
+    if positioner.is_none() {
+        *positioner = Some(spawn_positioner().ok_or(CreateFailed)?);
+    }
+    if let Some(p) = positioner {
+        match p.requests.send(task) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                *positioner = None;
+                let fresh = spawn_positioner().ok_or(CreateFailed)?;
+                fresh.requests.send(err.0).map_err(|_| CreateFailed)?;
+                *positioner = Some(fresh);
+                return Ok(());
+            }
+        }
+    }
+    Err(CreateFailed)
+}
+
+fn spawn_positioner() -> Option<Positioner> {
+    let (requests, requested) = mpsc::channel();
+    thread::Builder::new()
+        .name("batterysight-positioner".into())
+        .spawn(move || positioner_thread(&requested))
+        .ok()?;
+    Some(Positioner { requests })
+}
+
+fn coalesce_positions(tasks: impl IntoIterator<Item = PositionTask>) -> Vec<PositionTask> {
+    let mut batch: Vec<PositionTask> = Vec::new();
+    for task in tasks {
+        if !*task.live.lock().unwrap_or_else(PoisonError::into_inner) {
+            continue;
+        }
+        if let Some(existing) = batch.iter_mut().find(|c| c.widget_id == task.widget_id) {
+            *existing = task;
+        } else {
+            batch.push(task);
+        }
+    }
+    batch
+}
+
+fn positioner_thread(requests: &Receiver<PositionTask>) {
+    while let Ok(first) = requests.recv() {
+        for task in coalesce_positions(std::iter::once(first).chain(requests.try_iter())) {
+            let live = task.live.lock().unwrap_or_else(PoisonError::into_inner);
+            if !*live {
+                continue;
+            }
+            let hwnd = match task.cmd {
+                PositionCmd::Hide(raw) | PositionCmd::Show { hwnd: raw, .. } => {
+                    HWND(raw as *mut c_void)
+                }
+            };
+            if !unsafe { IsWindow(Some(hwnd)) }.as_bool() || class_name(hwnd) != WIDGET_CLASS_NAME {
+                continue;
+            }
+            let res = unsafe {
+                match task.cmd {
+                    PositionCmd::Hide(_) => SetWindowPos(
+                        hwnd,
+                        None,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_HIDEWINDOW
+                            | SWP_NOMOVE
+                            | SWP_NOSIZE
+                            | SWP_NOZORDER
+                            | SWP_NOACTIVATE
+                            | SWP_ASYNCWINDOWPOS,
+                    ),
+                    PositionCmd::Show {
+                        left,
+                        width,
+                        height,
+                        ..
+                    } => SetWindowPos(
+                        hwnd,
+                        Some(HWND_TOP),
+                        left,
+                        0,
+                        width,
+                        height,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS,
+                    ),
+                }
+            };
+            drop(live);
+            if res.is_err() {
+                super::post_with(super::WM_APP_CHECK_WIDGET, task.widget_id);
+            }
+        }
+    }
 }
 
 const MAX_Z_WALK: usize = 64;
@@ -969,12 +1156,19 @@ fn restore_task_buttons(w: &mut Widget) {
     if !std::mem::take(&mut w.narrowed) {
         return;
     }
-    let c = client_rect(w.bar);
+    post_restore_task_buttons(w.bar);
+}
+
+fn post_restore_task_buttons(bar: HWND) {
+    if !unsafe { IsWindow(Some(bar)) }.as_bool() {
+        return;
+    }
+    let c = client_rect(bar);
     let size = (c.right & 0xFFFF) | ((c.bottom & 0xFFFF) << 16);
 
     let _ = unsafe {
         PostMessageW(
-            Some(w.bar),
+            Some(bar),
             WM_SIZE,
             WPARAM(SIZE_RESTORED as usize),
             LPARAM(size as isize),
@@ -2121,5 +2315,63 @@ mod tests {
             |cur| (cur < 4).then_some(cur + 1),
             |_| false,
         ));
+    }
+
+    #[test]
+    fn coalesce_positions_tracks_widget_lifetime_and_id() {
+        let live_a = Arc::new(Mutex::new(true));
+        let live_b = Arc::new(Mutex::new(true));
+        let dead = Arc::new(Mutex::new(false));
+        let tasks = [
+            PositionTask {
+                widget_id: 1,
+                live: Arc::clone(&live_a),
+                cmd: PositionCmd::Show {
+                    hwnd: 10,
+                    left: 100,
+                    width: 50,
+                    height: 40,
+                },
+            },
+            PositionTask {
+                widget_id: 2,
+                live: Arc::clone(&live_b),
+                cmd: PositionCmd::Show {
+                    hwnd: 10,
+                    left: 200,
+                    width: 60,
+                    height: 40,
+                },
+            },
+            PositionTask {
+                widget_id: 3,
+                live: Arc::clone(&dead),
+                cmd: PositionCmd::Hide(10),
+            },
+            PositionTask {
+                widget_id: 1,
+                live: Arc::clone(&live_a),
+                cmd: PositionCmd::Hide(10),
+            },
+        ];
+        let out: Vec<(usize, PositionCmd)> = coalesce_positions(tasks)
+            .into_iter()
+            .map(|t| (t.widget_id, t.cmd))
+            .collect();
+        assert_eq!(
+            out,
+            vec![
+                (1, PositionCmd::Hide(10)),
+                (
+                    2,
+                    PositionCmd::Show {
+                        hwnd: 10,
+                        left: 200,
+                        width: 60,
+                        height: 40,
+                    }
+                ),
+            ]
+        );
     }
 }
