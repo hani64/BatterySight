@@ -585,9 +585,9 @@ impl Ui {
                 }
             }
             WM_APP_CHECK_WIDGET => {
-                if let Surface::Widgets(w) = &self.surface {
+                if let Surface::Widgets(w) = &mut self.surface {
                     if wp.0 != 0 {
-                        if w.has_widget_id(wp.0) && w.missing() {
+                        if w.on_position_failed(wp.0) && w.missing() {
                             self.fall_back_to_tray(TrayReason::NoAnchor);
                         }
                     } else if take_debug_no_anchor() || w.missing() {

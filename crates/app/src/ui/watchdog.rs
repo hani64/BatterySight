@@ -66,6 +66,9 @@ impl Watchdog {
         if stale_ms <= self.limit_ms {
             return Verdict::Ok;
         }
+        if stale_ms > self.fullscreen_hard_limit_ms {
+            return Verdict::Trip;
+        }
         let (limit, hard) = if fullscreen() {
             (self.fullscreen_limit_ms, self.fullscreen_hard_limit_ms)
         } else {
@@ -263,7 +266,7 @@ fn watch() {
             trip(
                 stale,
                 fs_cached.unwrap_or(false),
-                exp_cached.unwrap_or_else(explorer_answers),
+                exp_cached.unwrap_or(false),
             );
         }
         if stale <= WATCHDOG.limit_ms {
@@ -387,7 +390,7 @@ mod tests {
         assert_eq!(DOG.check(3_000, no_fs, no_exp), Verdict::Ok);
         assert_eq!(DOG.check(5_000, fullscreen, no_exp), Verdict::Ok);
         assert_eq!(DOG.check(8_001, desktop, no_exp), Verdict::Trip);
-        assert_eq!(DOG.check(20_001, fullscreen, no_exp), Verdict::Trip);
+        assert_eq!(DOG.check(20_001, no_fs, no_exp), Verdict::Trip);
     }
 
     #[test]

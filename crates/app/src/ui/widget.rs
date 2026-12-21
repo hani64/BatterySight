@@ -411,8 +411,15 @@ impl Widgets {
             .any(|w| w.pos.is_some() && style_visible(w.hwnd))
     }
 
-    pub fn has_widget_id(&self, id: usize) -> bool {
-        self.widgets.iter().any(|w| w.id == id)
+    pub fn on_position_failed(&mut self, id: usize) -> bool {
+        let Some(idx) = self.widgets.iter().position(|w| w.id == id) else {
+            return false;
+        };
+        if self.widgets[idx].pos.is_none() {
+            let mut w = self.widgets.remove(idx);
+            remove(&mut w);
+        }
+        true
     }
 
     pub fn on_hidden(&mut self, hwnd_raw: usize) {
