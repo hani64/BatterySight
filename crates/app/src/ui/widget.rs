@@ -156,19 +156,21 @@ enum PositionCmd {
 
 struct PositionGuard {
     live: bool,
-    seq: u64,
+    seq: usize,
+    pending_show: bool,
 }
 
 struct PositionTask {
     widget_id: usize,
-    seq: u64,
+    seq: usize,
     guard: Arc<Mutex<PositionGuard>>,
     cmd: PositionCmd,
 }
 
-fn next_position_seq(guard: &Mutex<PositionGuard>) -> u64 {
+fn begin_position(guard: &Mutex<PositionGuard>, pending_show: bool) -> usize {
     let mut g = guard.lock().unwrap_or_else(PoisonError::into_inner);
     g.seq = g.seq.wrapping_add(1);
+    g.pending_show = pending_show;
     g.seq
 }
 
@@ -411,10 +413,27 @@ impl Widgets {
             .any(|w| w.pos.is_some() && style_visible(w.hwnd))
     }
 
-    pub fn on_position_failed(&mut self, id: usize) -> bool {
+    pub fn has_pending_show(&self) -> bool {
+        self.widgets.iter().any(|w| {
+            w.guard
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .pending_show
+        })
+    }
+
+    pub fn on_position_failed(&mut self, id: usize, seq: usize) -> bool {
         let Some(idx) = self.widgets.iter().position(|w| w.id == id) else {
             return false;
         };
+        let current_seq = self.widgets[idx]
+            .guard
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .seq;
+        if current_seq != seq {
+            return false;
+        }
         if self.widgets[idx].pos.is_none() || !style_visible(self.widgets[idx].hwnd) {
             let mut w = self.widgets.remove(idx);
             remove(&mut w);
@@ -705,7 +724,11 @@ fn create(bar: HWND, primary: bool) -> Result<Widget, CreateFailed> {
     .map_err(|_| CreateFailed)?;
     Ok(Widget {
         id: next_widget_id(),
-        guard: Arc::new(Mutex::new(PositionGuard { live: true, seq: 0 })),
+        guard: Arc::new(Mutex::new(PositionGuard {
+            live: true,
+            seq: 0,
+            pending_show: false,
+        })),
         hwnd,
         bar,
         primary,
@@ -897,7 +920,7 @@ fn position(
     let shown = style_visible(w.hwnd);
     let Some((screen_left, on_left)) = placed else {
         if shown || w.pos.is_some() {
-            let seq = next_position_seq(&w.guard);
+            let seq = begin_position(&w.guard, false);
             enqueue_position(
                 positioner,
                 PositionTask {
@@ -945,7 +968,7 @@ fn position(
         return Ok(());
     }
 
-    let seq = next_position_seq(&w.guard);
+    let seq = begin_position(&w.guard, true);
     enqueue_position(
         positioner,
         PositionTask {
@@ -1015,7 +1038,7 @@ fn coalesce_positions(tasks: impl IntoIterator<Item = PositionTask>) -> Vec<Posi
 fn positioner_thread(requests: &Receiver<PositionTask>) {
     while let Ok(first) = requests.recv() {
         for task in coalesce_positions(std::iter::once(first).chain(requests.try_iter())) {
-            let guard = task.guard.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut guard = task.guard.lock().unwrap_or_else(PoisonError::into_inner);
             if !guard.live || guard.seq != task.seq {
                 continue;
             }
@@ -1025,6 +1048,7 @@ fn positioner_thread(requests: &Receiver<PositionTask>) {
                 }
             };
             if !unsafe { IsWindow(Some(hwnd)) }.as_bool() || class_name(hwnd) != WIDGET_CLASS_NAME {
+                guard.pending_show = false;
                 continue;
             }
             let res = unsafe {
@@ -1059,9 +1083,14 @@ fn positioner_thread(requests: &Receiver<PositionTask>) {
                     ),
                 }
             };
+            guard.pending_show = false;
             drop(guard);
             if res.is_err() {
-                super::post_with(super::WM_APP_CHECK_WIDGET, task.widget_id);
+                super::post_pair(
+                    super::WM_APP_CHECK_WIDGET,
+                    task.widget_id,
+                    task.seq as isize,
+                );
             } else if let PositionCmd::Hide(raw) = task.cmd {
                 super::post_with(super::WM_APP_WIDGET_HIDDEN, raw as usize);
             }
@@ -2350,13 +2379,26 @@ mod tests {
 
     #[test]
     fn coalesce_positions_tracks_widget_lifetime_and_id() {
-        let guard_a = Arc::new(Mutex::new(PositionGuard { live: true, seq: 2 }));
-        let guard_b = Arc::new(Mutex::new(PositionGuard { live: true, seq: 1 }));
+        let guard_a = Arc::new(Mutex::new(PositionGuard {
+            live: true,
+            seq: 2,
+            pending_show: false,
+        }));
+        let guard_b = Arc::new(Mutex::new(PositionGuard {
+            live: true,
+            seq: 1,
+            pending_show: false,
+        }));
         let dead = Arc::new(Mutex::new(PositionGuard {
             live: false,
             seq: 1,
+            pending_show: false,
         }));
-        let guard_stale = Arc::new(Mutex::new(PositionGuard { live: true, seq: 5 }));
+        let guard_stale = Arc::new(Mutex::new(PositionGuard {
+            live: true,
+            seq: 5,
+            pending_show: false,
+        }));
         let tasks = [
             PositionTask {
                 widget_id: 1,

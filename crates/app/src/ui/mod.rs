@@ -526,7 +526,7 @@ struct SelfRetry {
 }
 
 impl Ui {
-    fn handle(&mut self, msg: u32, wp: WPARAM) {
+    fn handle(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) {
         match msg {
             WM_APP_CHANGED => self.changed(),
             WM_APP_LAYOUT => {
@@ -587,11 +587,17 @@ impl Ui {
             WM_APP_CHECK_WIDGET => {
                 if let Surface::Widgets(w) = &mut self.surface {
                     if wp.0 != 0 {
-                        if w.on_position_failed(wp.0) && w.missing() {
+                        if w.on_position_failed(wp.0, lp.0 as usize) && w.missing() {
                             self.fall_back_to_tray(TrayReason::NoAnchor);
                         }
-                    } else if take_debug_no_anchor() || w.missing() {
+                    } else if take_debug_no_anchor() {
                         self.fall_back_to_tray(TrayReason::NoAnchor);
+                    } else if w.missing() {
+                        if w.has_pending_show() {
+                            check_widget_later(self.host);
+                        } else {
+                            self.fall_back_to_tray(TrayReason::NoAnchor);
+                        }
                     } else {
                         self.self_retry = None;
                     }
@@ -1236,9 +1242,13 @@ fn host() -> HWND {
 }
 
 fn post_with(msg: u32, wparam: usize) -> bool {
+    post_pair(msg, wparam, 0)
+}
+
+pub(super) fn post_pair(msg: u32, wparam: usize, lparam: isize) -> bool {
     let host = host();
     !host.is_invalid()
-        && unsafe { PostMessageW(Some(host), msg, WPARAM(wparam), LPARAM(0)) }.is_ok()
+        && unsafe { PostMessageW(Some(host), msg, WPARAM(wparam), LPARAM(lparam)) }.is_ok()
 }
 
 fn schedule_layout() {
@@ -1438,7 +1448,7 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 return LRESULT(0);
             }
             clear_pending(msg);
-            with_ui(|ui| ui.handle(msg, wp));
+            with_ui(|ui| ui.handle(msg, wp, lp));
         }
 
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },

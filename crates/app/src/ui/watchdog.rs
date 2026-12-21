@@ -247,6 +247,10 @@ pub fn spawn() -> bool {
     }
 }
 
+fn still_stalled_for_trip(armed: bool, sampled_beat: Ms, fresh_beat: Ms) -> bool {
+    armed && fresh_beat == sampled_beat
+}
+
 fn watch() {
     let mut staleness = Staleness::new(now_ms(), HEARTBEAT.load(Ordering::Relaxed));
     let mut healthy_ms: Ms = 0;
@@ -256,7 +260,8 @@ fn watch() {
         let now = now_ms();
         let elapsed = now.saturating_sub(staleness.last_check);
         let armed = ARMED.load(Ordering::Acquire);
-        let stale = staleness.observe(now, HEARTBEAT.load(Ordering::Relaxed));
+        let sampled_beat = HEARTBEAT.load(Ordering::Relaxed);
+        let stale = staleness.observe(now, sampled_beat);
         if !armed {
             healthy_ms = 0;
             continue;
@@ -272,7 +277,11 @@ fn watch() {
             || *exp_cached.get_or_insert_with(explorer_answers),
         );
         if verdict == Verdict::Trip {
-            trip(stale, fs_cached, exp_cached);
+            let fresh_beat = HEARTBEAT.load(Ordering::Relaxed);
+            if still_stalled_for_trip(ARMED.load(Ordering::Acquire), sampled_beat, fresh_beat) {
+                trip(stale, fs_cached, exp_cached);
+            }
+            staleness.observe(now_ms(), fresh_beat);
         }
         if stale <= WATCHDOG.limit_ms {
             if elapsed <= ON_TIME_GAP_MS {
@@ -466,6 +475,13 @@ mod tests {
     fn suppresses_relaunch_when_exiting() {
         assert!(should_relaunch_on_trip(false));
         assert!(!should_relaunch_on_trip(true));
+    }
+
+    #[test]
+    fn skips_trip_if_disarmed_or_heartbeat_advanced() {
+        assert!(still_stalled_for_trip(true, 1_000, 1_000));
+        assert!(!still_stalled_for_trip(false, 1_000, 1_000));
+        assert!(!still_stalled_for_trip(true, 1_000, 1_500));
     }
 
     #[test]
