@@ -188,6 +188,17 @@ impl Staleness {
         }
         self.stale_ms
     }
+
+    pub fn record_query(&mut self, finished_at: Ms, beat: Ms) {
+        let query_ms = finished_at.saturating_sub(self.last_check);
+        self.last_check = finished_at;
+        if beat != self.beat {
+            self.beat = beat;
+            self.stale_ms = 0;
+        } else {
+            self.stale_ms = self.stale_ms.saturating_add(query_ms);
+        }
+    }
 }
 
 fn now_ms() -> Ms {
@@ -281,8 +292,8 @@ fn watch() {
             if still_stalled_for_trip(ARMED.load(Ordering::Acquire), sampled_beat, fresh_beat) {
                 trip(stale, fs_cached, exp_cached);
             }
-            staleness.observe(now_ms(), fresh_beat);
         }
+        staleness.record_query(now_ms(), HEARTBEAT.load(Ordering::Relaxed));
         if stale <= WATCHDOG.limit_ms {
             if elapsed <= ON_TIME_GAP_MS {
                 healthy_ms = healthy_ms.saturating_add(elapsed);
@@ -557,5 +568,15 @@ mod tests {
 
         assert_eq!(s.observe(3_600_000, 100), 0);
         assert_eq!(s.observe(3_600_500, 100), 500);
+    }
+
+    #[test]
+    fn slow_query_time_still_advances_staleness() {
+        let mut s = Staleness::new(1_000, 600);
+        assert_eq!(s.observe(1_500, 600), 900);
+        s.record_query(2_800, 600);
+        assert_eq!(s.observe(3_300, 600), 2_700);
+        s.record_query(4_000, 700);
+        assert_eq!(s.observe(4_500, 700), 500);
     }
 }

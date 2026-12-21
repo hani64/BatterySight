@@ -313,6 +313,10 @@ pub(super) const WM_APP_PING: u32 = WM_APP + 19;
 
 pub(super) const WM_APP_WIDGET_HIDDEN: u32 = WM_APP + 20;
 
+pub(super) const WM_APP_WIDGET_SHOWN: u32 = WM_APP + 21;
+
+const MAX_PENDING_SHOW_REARMS: u8 = 2;
+
 const HEARTBEAT_TIMER: usize = 1;
 
 const WIDGET_CHECK_TIMER: usize = 2;
@@ -447,6 +451,7 @@ pub fn run(options: &Options, store: Store, mut settings: Settings, samples: Vec
         tray_reason,
         self_retry: None,
         watchdog_attempts: 0,
+        pending_show_wait: None,
         alerts: Alerts::default(),
         notifier: Notifier::new(host),
         history,
@@ -508,6 +513,8 @@ struct Ui {
     self_retry: Option<SelfRetry>,
 
     watchdog_attempts: u8,
+
+    pending_show_wait: Option<((usize, usize), u8)>,
 
     alerts: Alerts,
     notifier: Notifier,
@@ -591,14 +598,19 @@ impl Ui {
                             self.fall_back_to_tray(TrayReason::NoAnchor);
                         }
                     } else if take_debug_no_anchor() {
+                        self.pending_show_wait = None;
                         self.fall_back_to_tray(TrayReason::NoAnchor);
                     } else if w.missing() {
-                        if w.has_pending_show() {
+                        if let Some(key) = w.pending_show_key()
+                            && should_rearm_pending_show(&mut self.pending_show_wait, key)
+                        {
                             check_widget_later(self.host);
                         } else {
+                            self.pending_show_wait = None;
                             self.fall_back_to_tray(TrayReason::NoAnchor);
                         }
                     } else {
+                        self.pending_show_wait = None;
                         self.self_retry = None;
                     }
                 } else if wp.0 == 0 {
@@ -620,6 +632,11 @@ impl Ui {
             WM_APP_WIDGET_HIDDEN => {
                 if let Surface::Widgets(w) = &mut self.surface {
                     w.on_hidden(wp.0);
+                }
+            }
+            WM_APP_WIDGET_SHOWN => {
+                if let Surface::Widgets(w) = &mut self.surface {
+                    w.on_shown(wp.0);
                 }
             }
             WM_APP_TIPS => self.update_views(&read_snapshot(&self.runtime)),
@@ -798,6 +815,7 @@ impl Ui {
     fn set_surface(&mut self, surface: Surface) {
         self.end_hover();
         self.notifier.remove();
+        self.pending_show_wait = None;
         self.surface = surface;
     }
 
@@ -1279,6 +1297,20 @@ fn check_widget_later(host: HWND) {
     unsafe { SetTimer(Some(host), WIDGET_CHECK_TIMER, WIDGET_CHECK_MS, None) };
 }
 
+fn should_rearm_pending_show(wait: &mut Option<((usize, usize), u8)>, key: (usize, usize)) -> bool {
+    let count = match *wait {
+        Some((prev, n)) if prev == key => n,
+        _ => 0,
+    };
+    if count < MAX_PENDING_SHOW_REARMS {
+        *wait = Some((key, count + 1));
+        true
+    } else {
+        *wait = None;
+        false
+    }
+}
+
 fn arm_watchdog_for_restore() -> bool {
     watchdog::arm(true);
     if !watchdog::spawn() {
@@ -1440,7 +1472,8 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         | WM_APP_SELF_RETRY
         | WM_APP_NOTIFY_DONE
         | WM_APP_RESUMED..=WM_APP_TIPS
-        | WM_APP_WIDGET_HIDDEN => {
+        | WM_APP_WIDGET_HIDDEN
+        | WM_APP_WIDGET_SHOWN => {
             if ui_busy() {
                 if unsafe { PostMessageW(Some(hwnd), msg, wp, lp) }.is_err() {
                     clear_pending(msg);
@@ -1905,5 +1938,19 @@ mod tests {
             true
         ));
         assert_eq!(settings, named());
+    }
+
+    #[test]
+    fn pending_show_rearm_is_bounded_per_widget_and_sequence() {
+        let mut wait = None;
+        assert!(should_rearm_pending_show(&mut wait, (1, 10)));
+        assert!(should_rearm_pending_show(&mut wait, (1, 10)));
+        assert!(!should_rearm_pending_show(&mut wait, (1, 10)));
+        assert_eq!(wait, None);
+
+        assert!(should_rearm_pending_show(&mut wait, (1, 10)));
+        assert!(should_rearm_pending_show(&mut wait, (1, 11)));
+        assert!(should_rearm_pending_show(&mut wait, (1, 11)));
+        assert!(!should_rearm_pending_show(&mut wait, (1, 11)));
     }
 }

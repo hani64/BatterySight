@@ -413,12 +413,21 @@ impl Widgets {
             .any(|w| w.pos.is_some() && style_visible(w.hwnd))
     }
 
-    pub fn has_pending_show(&self) -> bool {
-        self.widgets.iter().any(|w| {
+    pub fn on_shown(&mut self, hwnd_raw: usize) {
+        if let Some(w) = self.widgets.iter().find(|w| w.hwnd.0 as usize == hwnd_raw)
+            && style_visible(w.hwnd)
+        {
             w.guard
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .pending_show
+                .pending_show = false;
+        }
+    }
+
+    pub fn pending_show_key(&self) -> Option<(usize, usize)> {
+        self.widgets.iter().find_map(|w| {
+            let g = w.guard.lock().unwrap_or_else(PoisonError::into_inner);
+            (g.pending_show && !style_visible(w.hwnd)).then_some((w.id, g.seq))
         })
     }
 
@@ -694,7 +703,9 @@ pub unsafe extern "system" fn widget_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
         }
         WM_WINDOWPOSCHANGED => {
-            if !style_visible(hwnd) {
+            if style_visible(hwnd) {
+                super::post_with(super::WM_APP_WIDGET_SHOWN, hwnd.0 as usize);
+            } else {
                 super::post_with(super::WM_APP_WIDGET_HIDDEN, hwnd.0 as usize);
             }
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
@@ -1083,7 +1094,9 @@ fn positioner_thread(requests: &Receiver<PositionTask>) {
                     ),
                 }
             };
-            guard.pending_show = false;
+            if res.is_err() || matches!(task.cmd, PositionCmd::Hide(_)) {
+                guard.pending_show = false;
+            }
             drop(guard);
             if res.is_err() {
                 super::post_pair(
