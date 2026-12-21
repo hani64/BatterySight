@@ -424,10 +424,10 @@ impl Widgets {
         }
     }
 
-    pub fn pending_show_key(&self) -> Option<(usize, usize)> {
-        self.widgets.iter().find_map(|w| {
+    pub fn has_pending_show(&self) -> bool {
+        self.widgets.iter().any(|w| {
             let g = w.guard.lock().unwrap_or_else(PoisonError::into_inner);
-            (g.pending_show && !style_visible(w.hwnd)).then_some((w.id, g.seq))
+            g.pending_show && !style_visible(w.hwnd)
         })
     }
 

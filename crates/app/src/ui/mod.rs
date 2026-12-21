@@ -451,7 +451,7 @@ pub fn run(options: &Options, store: Store, mut settings: Settings, samples: Vec
         tray_reason,
         self_retry: None,
         watchdog_attempts: 0,
-        pending_show_wait: None,
+        pending_show_rearms: 0,
         alerts: Alerts::default(),
         notifier: Notifier::new(host),
         history,
@@ -490,6 +490,13 @@ pub fn run(options: &Options, store: Store, mut settings: Settings, samples: Vec
     0
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RetryOutcome {
+    Restored,
+    Deferred,
+    Failed,
+}
+
 enum Surface {
     Widgets(Widgets),
     Tray(Tray),
@@ -514,7 +521,7 @@ struct Ui {
 
     watchdog_attempts: u8,
 
-    pending_show_wait: Option<((usize, usize), u8)>,
+    pending_show_rearms: u8,
 
     alerts: Alerts,
     notifier: Notifier,
@@ -551,7 +558,7 @@ impl Ui {
                 self.end_hover();
 
                 self.notifier.remove();
-                if self.retry_widget(true, false) {
+                if self.retry_widget(true, false) == RetryOutcome::Restored {
                     return;
                 }
                 let result = match &mut self.surface {
@@ -570,7 +577,7 @@ impl Ui {
             WM_APP_ENVIRONMENT => {
                 self.end_hover();
                 self.light = light_theme();
-                if self.retry_widget(true, false) {
+                if self.retry_widget(true, false) == RetryOutcome::Restored {
                     return;
                 }
                 let result = match &mut self.surface {
@@ -595,30 +602,31 @@ impl Ui {
                 if let Surface::Widgets(w) = &mut self.surface {
                     if wp.0 != 0 {
                         if w.on_position_failed(wp.0, lp.0 as usize) && w.missing() {
+                            self.pending_show_rearms = 0;
                             self.fall_back_to_tray(TrayReason::NoAnchor);
                         }
                     } else if take_debug_no_anchor() {
-                        self.pending_show_wait = None;
+                        self.pending_show_rearms = 0;
                         self.fall_back_to_tray(TrayReason::NoAnchor);
                     } else if w.missing() {
-                        if let Some(key) = w.pending_show_key()
-                            && should_rearm_pending_show(&mut self.pending_show_wait, key)
+                        if w.has_pending_show()
+                            && should_rearm_pending_show(&mut self.pending_show_rearms)
                         {
                             check_widget_later(self.host);
                         } else {
-                            self.pending_show_wait = None;
+                            self.pending_show_rearms = 0;
                             self.fall_back_to_tray(TrayReason::NoAnchor);
                         }
                     } else {
-                        self.pending_show_wait = None;
+                        self.pending_show_rearms = 0;
                         self.self_retry = None;
                     }
                 } else if wp.0 == 0 {
-                    self.retry_widget(false, false);
+                    let _ = self.retry_widget(false, false);
                 }
             }
             WM_APP_SELF_RETRY if self.can_retry_widget() => {
-                if !self.retry_widget(false, true) {
+                if self.retry_widget(false, true) == RetryOutcome::Failed {
                     self.schedule_self_retry();
                 }
             }
@@ -815,7 +823,7 @@ impl Ui {
     fn set_surface(&mut self, surface: Surface) {
         self.end_hover();
         self.notifier.remove();
-        self.pending_show_wait = None;
+        self.pending_show_rearms = 0;
         self.surface = surface;
     }
 
@@ -928,10 +936,10 @@ impl Ui {
         }
     }
 
-    fn retry_widget(&mut self, again_later: bool, from_timer: bool) -> bool {
+    fn retry_widget(&mut self, again_later: bool, from_timer: bool) -> RetryOutcome {
         self.sync_watchdog_attempts();
         if !self.can_retry_widget() {
-            return false;
+            return RetryOutcome::Failed;
         }
         let guarded = self.watchdog_guarded();
         if guarded {
@@ -944,7 +952,7 @@ impl Ui {
                 watchdog::trips(),
                 self.watchdog_attempts,
             ) {
-                return false;
+                return RetryOutcome::Failed;
             }
             if watchdog::fullscreen_app_active() {
                 s.since = Instant::now();
@@ -956,7 +964,7 @@ impl Ui {
                         None,
                     )
                 };
-                return false;
+                return RetryOutcome::Deferred;
             }
             self.watchdog_attempts = self.watchdog_attempts.saturating_add(1);
             s.done = self.watchdog_attempts;
@@ -969,7 +977,7 @@ impl Ui {
         }
 
         if !arm_watchdog_for_restore() {
-            return false;
+            return RetryOutcome::Failed;
         }
         let widgets = if widget::primary_anchor_ready() {
             Widgets::new(
@@ -989,20 +997,20 @@ impl Ui {
             if again_later && self.can_retry_widget() {
                 check_widget_later(self.host);
             }
-            return false;
+            return RetryOutcome::Failed;
         };
 
         if !start_widget_checks(self.host) {
             drop(widgets);
             watchdog::arm(false);
-            return false;
+            return RetryOutcome::Failed;
         }
         let _ = unsafe { KillTimer(Some(self.host), SELF_RETRY_TIMER) };
         self.tray_reason = None;
         self.self_retry = None;
 
         self.set_surface(Surface::Widgets(widgets));
-        true
+        RetryOutcome::Restored
     }
 
     fn choose_widget(&mut self) {
@@ -1116,7 +1124,7 @@ impl Ui {
                         check_widget_later(self.host);
                     }
                 } else {
-                    self.retry_widget(true, false);
+                    let _ = self.retry_widget(true, false);
                 }
             }
             MenuCommand::Autostart(on) => {
@@ -1297,16 +1305,12 @@ fn check_widget_later(host: HWND) {
     unsafe { SetTimer(Some(host), WIDGET_CHECK_TIMER, WIDGET_CHECK_MS, None) };
 }
 
-fn should_rearm_pending_show(wait: &mut Option<((usize, usize), u8)>, key: (usize, usize)) -> bool {
-    let count = match *wait {
-        Some((prev, n)) if prev == key => n,
-        _ => 0,
-    };
-    if count < MAX_PENDING_SHOW_REARMS {
-        *wait = Some((key, count + 1));
+fn should_rearm_pending_show(rearms: &mut u8) -> bool {
+    if *rearms < MAX_PENDING_SHOW_REARMS {
+        *rearms += 1;
         true
     } else {
-        *wait = None;
+        *rearms = 0;
         false
     }
 }
@@ -1941,16 +1945,11 @@ mod tests {
     }
 
     #[test]
-    fn pending_show_rearm_is_bounded_per_widget_and_sequence() {
-        let mut wait = None;
-        assert!(should_rearm_pending_show(&mut wait, (1, 10)));
-        assert!(should_rearm_pending_show(&mut wait, (1, 10)));
-        assert!(!should_rearm_pending_show(&mut wait, (1, 10)));
-        assert_eq!(wait, None);
-
-        assert!(should_rearm_pending_show(&mut wait, (1, 10)));
-        assert!(should_rearm_pending_show(&mut wait, (1, 11)));
-        assert!(should_rearm_pending_show(&mut wait, (1, 11)));
-        assert!(!should_rearm_pending_show(&mut wait, (1, 11)));
+    fn pending_show_rearm_is_bounded_across_handoff() {
+        let mut rearms = 0;
+        assert!(should_rearm_pending_show(&mut rearms));
+        assert!(should_rearm_pending_show(&mut rearms));
+        assert!(!should_rearm_pending_show(&mut rearms));
+        assert_eq!(rearms, 0);
     }
 }

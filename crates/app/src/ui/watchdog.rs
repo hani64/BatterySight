@@ -1,6 +1,8 @@
 use std::ffi::OsString;
 use std::process::Command;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::mpsc::{self, SyncSender};
 use std::thread;
 use std::time::Duration;
 
@@ -26,6 +28,8 @@ const PING_AFTER_MS: Ms = 1_000;
 
 const HEALTHY_RESET_MS: Ms = 300_000;
 
+const FULLSCREEN_CACHE_MS: Ms = 5_000;
+
 const TRIPPED_EXIT_CODE: u32 = 3;
 
 const WATCHDOG: Watchdog = Watchdog {
@@ -42,6 +46,12 @@ static ARMED: AtomicBool = AtomicBool::new(false);
 static EXITING: AtomicBool = AtomicBool::new(false);
 
 static TRIPS: AtomicU8 = AtomicU8::new(0);
+
+static FULLSCREEN_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+static FULLSCREEN_UPDATED_MS: AtomicU64 = AtomicU64::new(0);
+
+static FULLSCREEN_PROBE: OnceLock<Option<SyncSender<()>>> = OnceLock::new();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -188,17 +198,6 @@ impl Staleness {
         }
         self.stale_ms
     }
-
-    pub fn record_query(&mut self, finished_at: Ms, beat: Ms) {
-        let query_ms = finished_at.saturating_sub(self.last_check);
-        self.last_check = finished_at;
-        if beat != self.beat {
-            self.beat = beat;
-            self.stale_ms = 0;
-        } else {
-            self.stale_ms = self.stale_ms.saturating_add(query_ms);
-        }
-    }
 }
 
 fn now_ms() -> Ms {
@@ -258,6 +257,36 @@ pub fn spawn() -> bool {
     }
 }
 
+fn fullscreen_from_cache(now: Ms, updated_at: Ms, active: bool) -> bool {
+    updated_at != 0 && now.saturating_sub(updated_at) <= FULLSCREEN_CACHE_MS && active
+}
+
+fn cached_fullscreen(now: Ms) -> bool {
+    let updated_at = FULLSCREEN_UPDATED_MS.load(Ordering::Acquire);
+    let active = FULLSCREEN_ACTIVE.load(Ordering::Acquire);
+    fullscreen_from_cache(now, updated_at, active)
+}
+
+fn request_fullscreen_probe() {
+    let sender = FULLSCREEN_PROBE.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<()>(1);
+        thread::Builder::new()
+            .name("batterysight-fullscreen".into())
+            .spawn(move || {
+                while rx.recv().is_ok() {
+                    let active = fullscreen_app_active();
+                    FULLSCREEN_ACTIVE.store(active, Ordering::Release);
+                    FULLSCREEN_UPDATED_MS.store(now_ms(), Ordering::Release);
+                }
+            })
+            .ok()?;
+        Some(tx)
+    });
+    if let Some(tx) = sender {
+        let _ = tx.try_send(());
+    }
+}
+
 fn still_stalled_for_trip(armed: bool, sampled_beat: Ms, fresh_beat: Ms) -> bool {
     armed && fresh_beat == sampled_beat
 }
@@ -279,12 +308,13 @@ fn watch() {
         }
         if stale >= PING_AFTER_MS {
             super::post(super::WM_APP_PING);
+            request_fullscreen_probe();
         }
         let mut fs_cached = None;
         let mut exp_cached = None;
         let verdict = WATCHDOG.check(
             stale,
-            || *fs_cached.get_or_insert_with(fullscreen_app_active),
+            || *fs_cached.get_or_insert_with(|| cached_fullscreen(now)),
             || *exp_cached.get_or_insert_with(explorer_answers),
         );
         if verdict == Verdict::Trip {
@@ -292,8 +322,10 @@ fn watch() {
             if still_stalled_for_trip(ARMED.load(Ordering::Acquire), sampled_beat, fresh_beat) {
                 trip(stale, fs_cached, exp_cached);
             }
+            if fresh_beat != sampled_beat {
+                staleness.observe(now_ms(), fresh_beat);
+            }
         }
-        staleness.record_query(now_ms(), HEARTBEAT.load(Ordering::Relaxed));
         if stale <= WATCHDOG.limit_ms {
             if elapsed <= ON_TIME_GAP_MS {
                 healthy_ms = healthy_ms.saturating_add(elapsed);
@@ -571,12 +603,11 @@ mod tests {
     }
 
     #[test]
-    fn slow_query_time_still_advances_staleness() {
-        let mut s = Staleness::new(1_000, 600);
-        assert_eq!(s.observe(1_500, 600), 900);
-        s.record_query(2_800, 600);
-        assert_eq!(s.observe(3_300, 600), 2_700);
-        s.record_query(4_000, 700);
-        assert_eq!(s.observe(4_500, 700), 500);
+    fn fullscreen_cache_expires_and_fails_closed() {
+        assert!(!fullscreen_from_cache(10_000, 0, true));
+        assert!(fullscreen_from_cache(10_000, 10_000, true));
+        assert!(fullscreen_from_cache(10_000, 5_000, true));
+        assert!(!fullscreen_from_cache(10_000, 4_999, true));
+        assert!(!fullscreen_from_cache(10_000, 10_000, false));
     }
 }
