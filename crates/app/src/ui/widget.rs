@@ -82,7 +82,7 @@ pub struct Widgets {
 
 struct Widget {
     id: usize,
-    live: Arc<Mutex<bool>>,
+    guard: Arc<Mutex<PositionGuard>>,
     hwnd: HWND,
     bar: HWND,
     primary: bool,
@@ -154,10 +154,22 @@ enum PositionCmd {
     },
 }
 
+struct PositionGuard {
+    live: bool,
+    seq: u64,
+}
+
 struct PositionTask {
     widget_id: usize,
-    live: Arc<Mutex<bool>>,
+    seq: u64,
+    guard: Arc<Mutex<PositionGuard>>,
     cmd: PositionCmd,
+}
+
+fn next_position_seq(guard: &Mutex<PositionGuard>) -> u64 {
+    let mut g = guard.lock().unwrap_or_else(PoisonError::into_inner);
+    g.seq = g.seq.wrapping_add(1);
+    g.seq
 }
 
 struct Positioner {
@@ -686,7 +698,7 @@ fn create(bar: HWND, primary: bool) -> Result<Widget, CreateFailed> {
     .map_err(|_| CreateFailed)?;
     Ok(Widget {
         id: next_widget_id(),
-        live: Arc::new(Mutex::new(true)),
+        guard: Arc::new(Mutex::new(PositionGuard { live: true, seq: 0 })),
         hwnd,
         bar,
         primary,
@@ -701,8 +713,8 @@ fn create(bar: HWND, primary: bool) -> Result<Widget, CreateFailed> {
 
 fn remove(w: &mut Widget) {
     {
-        let mut live = w.live.lock().unwrap_or_else(PoisonError::into_inner);
-        *live = false;
+        let mut guard = w.guard.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.live = false;
     }
     restore_task_buttons(w);
     destroy(w.hwnd);
@@ -878,11 +890,13 @@ fn position(
     let shown = style_visible(w.hwnd);
     let Some((screen_left, on_left)) = placed else {
         if shown || w.pos.is_some() {
+            let seq = next_position_seq(&w.guard);
             enqueue_position(
                 positioner,
                 PositionTask {
                     widget_id: w.id,
-                    live: Arc::clone(&w.live),
+                    seq,
+                    guard: Arc::clone(&w.guard),
                     cmd: PositionCmd::Hide(w.hwnd.0 as isize),
                 },
             )?;
@@ -915,16 +929,22 @@ fn position(
         right: screen_left.saturating_add(p.size.cx),
         bottom: bar_rect.top.saturating_add(p.size.cy),
     };
+    let actual = window_rect(w.hwnd);
+    let at_target = actual.left == screen_left
+        && actual.right - actual.left == p.size.cx
+        && actual.bottom - actual.top == p.size.cy;
     let covered = is_covered(w.hwnd, target);
-    if w.pos == Some((left, p.size.cx)) && shown && !covered {
+    if w.pos == Some((left, p.size.cx)) && shown && at_target && !covered {
         return Ok(());
     }
 
+    let seq = next_position_seq(&w.guard);
     enqueue_position(
         positioner,
         PositionTask {
             widget_id: w.id,
-            live: Arc::clone(&w.live),
+            seq,
+            guard: Arc::clone(&w.guard),
             cmd: PositionCmd::Show {
                 hwnd: w.hwnd.0 as isize,
                 left,
@@ -971,9 +991,11 @@ fn spawn_positioner() -> Option<Positioner> {
 fn coalesce_positions(tasks: impl IntoIterator<Item = PositionTask>) -> Vec<PositionTask> {
     let mut batch: Vec<PositionTask> = Vec::new();
     for task in tasks {
-        if !*task.live.lock().unwrap_or_else(PoisonError::into_inner) {
+        let g = task.guard.lock().unwrap_or_else(PoisonError::into_inner);
+        if !g.live || g.seq != task.seq {
             continue;
         }
+        drop(g);
         if let Some(existing) = batch.iter_mut().find(|c| c.widget_id == task.widget_id) {
             *existing = task;
         } else {
@@ -986,8 +1008,8 @@ fn coalesce_positions(tasks: impl IntoIterator<Item = PositionTask>) -> Vec<Posi
 fn positioner_thread(requests: &Receiver<PositionTask>) {
     while let Ok(first) = requests.recv() {
         for task in coalesce_positions(std::iter::once(first).chain(requests.try_iter())) {
-            let live = task.live.lock().unwrap_or_else(PoisonError::into_inner);
-            if !*live {
+            let guard = task.guard.lock().unwrap_or_else(PoisonError::into_inner);
+            if !guard.live || guard.seq != task.seq {
                 continue;
             }
             let hwnd = match task.cmd {
@@ -1030,9 +1052,11 @@ fn positioner_thread(requests: &Receiver<PositionTask>) {
                     ),
                 }
             };
-            drop(live);
+            drop(guard);
             if res.is_err() {
                 super::post_with(super::WM_APP_CHECK_WIDGET, task.widget_id);
+            } else if let PositionCmd::Hide(raw) = task.cmd {
+                super::post_with(super::WM_APP_WIDGET_HIDDEN, raw as usize);
             }
         }
     }
@@ -2319,13 +2343,18 @@ mod tests {
 
     #[test]
     fn coalesce_positions_tracks_widget_lifetime_and_id() {
-        let live_a = Arc::new(Mutex::new(true));
-        let live_b = Arc::new(Mutex::new(true));
-        let dead = Arc::new(Mutex::new(false));
+        let guard_a = Arc::new(Mutex::new(PositionGuard { live: true, seq: 2 }));
+        let guard_b = Arc::new(Mutex::new(PositionGuard { live: true, seq: 1 }));
+        let dead = Arc::new(Mutex::new(PositionGuard {
+            live: false,
+            seq: 1,
+        }));
+        let guard_stale = Arc::new(Mutex::new(PositionGuard { live: true, seq: 5 }));
         let tasks = [
             PositionTask {
                 widget_id: 1,
-                live: Arc::clone(&live_a),
+                seq: 1,
+                guard: Arc::clone(&guard_a),
                 cmd: PositionCmd::Show {
                     hwnd: 10,
                     left: 100,
@@ -2335,7 +2364,8 @@ mod tests {
             },
             PositionTask {
                 widget_id: 2,
-                live: Arc::clone(&live_b),
+                seq: 1,
+                guard: Arc::clone(&guard_b),
                 cmd: PositionCmd::Show {
                     hwnd: 10,
                     left: 200,
@@ -2345,12 +2375,25 @@ mod tests {
             },
             PositionTask {
                 widget_id: 3,
-                live: Arc::clone(&dead),
+                seq: 1,
+                guard: Arc::clone(&dead),
                 cmd: PositionCmd::Hide(10),
             },
             PositionTask {
+                widget_id: 4,
+                seq: 4,
+                guard: Arc::clone(&guard_stale),
+                cmd: PositionCmd::Show {
+                    hwnd: 10,
+                    left: 300,
+                    width: 70,
+                    height: 40,
+                },
+            },
+            PositionTask {
                 widget_id: 1,
-                live: Arc::clone(&live_a),
+                seq: 2,
+                guard: Arc::clone(&guard_a),
                 cmd: PositionCmd::Hide(10),
             },
         ];
@@ -2361,7 +2404,6 @@ mod tests {
         assert_eq!(
             out,
             vec![
-                (1, PositionCmd::Hide(10)),
                 (
                     2,
                     PositionCmd::Show {
@@ -2371,6 +2413,7 @@ mod tests {
                         height: 40,
                     }
                 ),
+                (1, PositionCmd::Hide(10)),
             ]
         );
     }
