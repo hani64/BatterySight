@@ -103,8 +103,25 @@ pub fn trips() -> u8 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TripDetail {
     pub stale_ms: Ms,
-    pub fullscreen: bool,
-    pub explorer_ok: bool,
+    pub fullscreen: Option<bool>,
+    pub explorer_ok: Option<bool>,
+}
+
+fn parse_opt_bool(s: &str) -> Option<Option<bool>> {
+    match s {
+        "1" => Some(Some(true)),
+        "0" => Some(Some(false)),
+        "?" => Some(None),
+        _ => None,
+    }
+}
+
+fn format_opt_bool(v: Option<bool>) -> char {
+    match v {
+        Some(true) => '1',
+        Some(false) => '0',
+        None => '?',
+    }
 }
 
 pub fn parse_trip_detail_arg(args: &[OsString]) -> Option<TripDetail> {
@@ -112,16 +129,8 @@ pub fn parse_trip_detail_arg(args: &[OsString]) -> Option<TripDetail> {
         let rest = arg.to_str()?.strip_prefix("--watchdog-detail=")?;
         let mut parts = rest.split(',');
         let stale_ms = parts.next()?.parse::<Ms>().ok()?;
-        let fullscreen = match parts.next()? {
-            "1" => true,
-            "0" => false,
-            _ => return None,
-        };
-        let explorer_ok = match parts.next()? {
-            "1" => true,
-            "0" => false,
-            _ => return None,
-        };
+        let fullscreen = parse_opt_bool(parts.next()?)?;
+        let explorer_ok = parse_opt_bool(parts.next()?)?;
         if parts.next().is_some() {
             return None;
         }
@@ -263,11 +272,7 @@ fn watch() {
             || *exp_cached.get_or_insert_with(explorer_answers),
         );
         if verdict == Verdict::Trip {
-            trip(
-                stale,
-                fs_cached.unwrap_or(false),
-                exp_cached.unwrap_or(false),
-            );
+            trip(stale, fs_cached, exp_cached);
         }
         if stale <= WATCHDOG.limit_ms {
             if elapsed <= ON_TIME_GAP_MS {
@@ -301,15 +306,15 @@ fn explorer_answers() -> bool {
     }
 }
 
-fn trip(stale_ms: Ms, fullscreen: bool, explorer_ok: bool) -> ! {
+fn trip(stale_ms: Ms, fullscreen: Option<bool>, explorer_ok: Option<bool>) -> ! {
     super::stop_store();
 
     super::notify::delete_on_trip(super::host(), explorer_answers);
     if should_relaunch_on_trip(EXITING.load(Ordering::Acquire)) {
         let next_trips = TRIPS.load(Ordering::Relaxed).saturating_add(1);
         if let Ok(exe) = std::env::current_exe() {
-            let fs = u8::from(fullscreen);
-            let exp = u8::from(explorer_ok);
+            let fs = format_opt_bool(fullscreen);
+            let exp = format_opt_bool(explorer_ok);
             let _ = Command::new(exe)
                 .args([
                     "--tray-only",
@@ -431,8 +436,16 @@ mod tests {
             parse_trip_detail_arg(&args(&["--watchdog-detail=3200,1,0"])),
             Some(TripDetail {
                 stale_ms: 3200,
-                fullscreen: true,
-                explorer_ok: false,
+                fullscreen: Some(true),
+                explorer_ok: Some(false),
+            })
+        );
+        assert_eq!(
+            parse_trip_detail_arg(&args(&["--watchdog-detail=20500,?,?"])),
+            Some(TripDetail {
+                stale_ms: 20500,
+                fullscreen: None,
+                explorer_ok: None,
             })
         );
         assert_eq!(

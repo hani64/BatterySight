@@ -415,7 +415,7 @@ impl Widgets {
         let Some(idx) = self.widgets.iter().position(|w| w.id == id) else {
             return false;
         };
-        if self.widgets[idx].pos.is_none() {
+        if self.widgets[idx].pos.is_none() || !style_visible(self.widgets[idx].hwnd) {
             let mut w = self.widgets.remove(idx);
             remove(&mut w);
         }

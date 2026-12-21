@@ -65,11 +65,21 @@ fn trace_text(reason: TrayReason) -> String {
     format!("fallback {reason:?}")
 }
 
+fn format_probe(v: Option<bool>) -> &'static str {
+    match v {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "unknown",
+    }
+}
+
 fn trace_text_with_detail(reason: TrayReason, detail: Option<TripDetail>) -> String {
     match (reason, detail) {
         (TrayReason::Watchdog, Some(d)) => format!(
             "fallback Watchdog stale_ms={} fullscreen={} explorer_ok={}",
-            d.stale_ms, d.fullscreen, d.explorer_ok
+            d.stale_ms,
+            format_probe(d.fullscreen),
+            format_probe(d.explorer_ok)
         ),
         _ => trace_text(reason),
     }
@@ -117,8 +127,8 @@ mod tests {
                 TrayReason::Watchdog,
                 Some(TripDetail {
                     stale_ms: 4200,
-                    fullscreen: true,
-                    explorer_ok: true,
+                    fullscreen: Some(true),
+                    explorer_ok: Some(true),
                 })
             ),
             "fallback Watchdog stale_ms=4200 fullscreen=true explorer_ok=true"
@@ -161,6 +171,32 @@ mod tests {
         assert_eq!(
             trace_text(TrayReason::CreateFailed),
             "fallback CreateFailed"
+        );
+    }
+
+    #[test]
+    fn trace_text_with_detail_formats_unqueried_probes() {
+        assert_eq!(
+            trace_text_with_detail(
+                TrayReason::Watchdog,
+                Some(TripDetail {
+                    stale_ms: 3200,
+                    fullscreen: Some(true),
+                    explorer_ok: Some(false),
+                })
+            ),
+            "fallback Watchdog stale_ms=3200 fullscreen=true explorer_ok=false"
+        );
+        assert_eq!(
+            trace_text_with_detail(
+                TrayReason::Watchdog,
+                Some(TripDetail {
+                    stale_ms: 20500,
+                    fullscreen: None,
+                    explorer_ok: None,
+                })
+            ),
+            "fallback Watchdog stale_ms=20500 fullscreen=unknown explorer_ok=unknown"
         );
     }
 
